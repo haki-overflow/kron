@@ -7,7 +7,9 @@ function matpower_n1(casefile, outdir, part, parts)
 % processes can share a case), the branch is taken out, the part of the grid
 % still connected to a reference (slack) bus is kept (find_islands /
 % extract_islands) and solved with runpf: Newton-Raphson to 1e-10 pu, no
-% generator Q limits, started from the voltages stored in the case file.
+% generator Q limits, started from the solved base case (as an operator's tool
+% would: the voltages stored in a case file can be far from its solution, and
+% from those Newton-Raphson can land on a second, low-voltage solution).
 % The base case (no branch out) is row 0 of part 1.
 %
 % Written to outdir, one pair of files per part:
@@ -21,6 +23,8 @@ function matpower_n1(casefile, outdir, part, parts)
   mpopt = mpoption('verbose', 0, 'out.all', 0, 'pf.tol', 1e-10, 'pf.nr.max_it', 30);
   mpc = loadcase(casefile);
   [~, name] = fileparts(casefile);
+  base = runpf(mpc, mpopt);
+  if base.success, mpc.bus(:, [VM VA]) = base.bus(:, [VM VA]); end
   nb = size(mpc.bus, 1);
   row = sparse(mpc.bus(:, BUS_I), 1, 1:nb);          % bus number -> row
   on = find(mpc.branch(:, BR_STATUS) ~= 0);
