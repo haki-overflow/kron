@@ -41,16 +41,25 @@ Last updated: 2026-11-11.
 
 - Every tool gets the network as pandapower ships it. Kron reads pandapower's own solved tables
   (`net._ppc`) as a MATPOWER file.
-- Kron is roughly 10 to 25 times faster than pandapower per outage, and roughly 3 to 10 times
-  slower than lightsim2grid (C++). Exact numbers: docs/BENCHMARK.md.
-- lightsim2grid gives no result for outages that split the grid; Kron and pandapower solve the
-  part still supplied. Kron and pandapower answer the same number of outages.
+- Per outage, Kron is 30x faster than pandapower at 118 buses, 7.5x at 1,354 and 3.2x at 9,241;
+  it is 13x slower than lightsim2grid (C++) at 118 buses, 4.4x at 1,354 and 2.4x at 9,241.
+  Full N-1 on 9,241 buses: Kron 7.4 min, pandapower 23 min (estimated from 200 outages),
+  lightsim2grid 3.1 min. One load flow on 9,241 buses: Kron 265 ms, pandapower 95 ms,
+  lightsim2grid 35 ms, so Kron's single solve is the slowest of the three there.
+- lightsim2grid gives no result for outages that split the grid (confirmed: 561 of its 563
+  misses on case1354pegase, all 778 on case2869pegase, 1,665 of 1,675 on case9241pegase are
+  grid-splitting outages); Kron and pandapower solve the part still supplied.
+- Kron itself has no answer for 19 outages of case300, 2 of case1354pegase and 10 of
+  case9241pegase. Not yet known whether those truly have no solution.
+- On the three pegase cases the tools agree well: base case within 1e-12 pu; over the outages,
+  Kron and lightsim2grid within 8e-9 pu, Kron and pandapower within 1.6e-7 pu.
 - The tools do not agree to round-off, and the reasons were traced on case118:
-  - pandapower's bundled cases carry a small branch conductance (BR_G) that the MATPOWER format
-    has no column for: about 1e-7 pu in the base case, up to 1e-4 in outages of case300.
+  - pandapower's bundled case118 and case300 carry a small branch conductance (BR_G) that the
+    MATPOWER format has no column for: about 1e-7 pu in the base case, up to 1e-4 in outages of
+    case300.
   - lightsim2grid's reader drops the charging of branches pandapower stores as transformers with
     a negative magnetising current: about 1e-2 pu. Its timing is still valid.
-- So pandapower's bundled cases cannot be the reference for a 1e-8 check. Step 3 must use
+- So pandapower's bundled case118 and case300 cannot be the reference for a 1e-8 check. Step 3 must use
   MATPOWER itself (Octave) on MATPOWER's own files.
 - A mistake to avoid: pandapower with `init="results"` starts from the previous outage's answer,
   not the base case, and then fails or lands elsewhere. The script puts the base-case voltages
@@ -66,8 +75,8 @@ Last updated: 2026-11-11.
   case9241pegase).
 - Add back a direct test that a generator switches from PV to PQ at its reactive limit (the old
   one used textbook data that stayed with the app).
-- Look at the 19 outages of case300 that neither Kron nor pandapower solves: are they truly
-  without a solution?
+- Look at the outages Kron has no answer for (19 on case300, 2 on case1354pegase, 10 on
+  case9241pegase): does MATPOWER solve them?
 
 ## Open items
 

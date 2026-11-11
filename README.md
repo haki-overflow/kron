@@ -17,8 +17,8 @@ the parts worth going deep on; they are the starting point here.
 | Step | State |
 |---|---|
 | Python reference engine: load flow and exact N-1 | here, tested |
-| Benchmark against pandapower and lightsim2grid, one command | next |
-| Every outage checked against MATPOWER and pandapower, up to 9,241 buses | planned |
+| Benchmark against pandapower and lightsim2grid, one command | here |
+| Every outage checked against MATPOWER itself, up to 9,241 buses | next |
 | C++ engine and command-line program | planned |
 | Multi-core | planned |
 
@@ -32,7 +32,7 @@ n1.py         the fast exact N-1: one ordering for every outage, a low-rank (Woo
               step from the base-case factors, bridges found once for grid-splitting outages
 gridcore.py   case validation, the load-flow fallback chain
 formats.py    readers: MATPOWER .m, IEEE common data format, CSV      model.py  element model
-tests/        100 tests; tools/ makes the validation report
+tests/        100 tests; tools/ makes the validation report; bench/ the benchmark
 ```
 
 ## Validation
@@ -47,6 +47,26 @@ The fast N-1 is checked against the plain definition in `studies.py` on the same
 Not done yet: a check against MATPOWER itself (not its port), cases above 118 buses, and a check
 of the N-1 results against an outside tool.
 
+## How fast, and against what
+
+Full N-1 (every line and transformer out in turn), one process, the same network for every tool:
+
+| Case | Outages | Kron | pandapower | lightsim2grid | Answered: Kron / lightsim2grid |
+|---|---:|---:|---:|---:|---:|
+| 118 buses | 186 | 0.13 s | 3.8 s | 0.01 s | 186 / 177 |
+| 1,354 buses | 1,991 | 8.0 s | 60 s | 1.8 s | 1,989 / 1,428 |
+| 9,241 buses | 16,049 | 7.4 min | 23 min | 3.1 min | 16,039 / 14,374 |
+
+- Kron (Python today) is 3 to 30 times faster than pandapower and 2.4 to 13 times slower than
+  lightsim2grid, which is C++. Closing that gap is what the C++ engine is for.
+- lightsim2grid gives no result for the outages that split the grid (9 to 1,665 per case here).
+  Kron solves the part that is still supplied, as pandapower does.
+- On the three largest cases Kron and lightsim2grid agree within 8e-9 pu on every outage both
+  answer, and Kron and pandapower within 1.6e-7 pu on the outages sampled.
+
+All five cases, the method and the differences between the tools:
+[docs/BENCHMARK.md](docs/BENCHMARK.md). Reproduce with `python bench/run.py`.
+
 ## Run it
 
 Needs Python 3.
@@ -55,6 +75,9 @@ Needs Python 3.
 pip install -r requirements.txt
 python -m pytest -q                    # 100 tests, about 20 s
 python tools/validation_report.py      # the comparison with MATPOWER
+
+pip install -r bench/requirements.txt
+python bench/run.py                    # the benchmark, about a minute (--large: all five cases)
 ```
 
 ## How this was written
