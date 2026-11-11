@@ -1,5 +1,7 @@
 # Kron: an exact, validated, fast N-1 contingency engine
 
+Read NOTES.md first when picking up the work: where things stand and what is next.
+
 ## Where the project stands (2026-11-11)
 The owner is an electrical engineering student who does not code; the project is AI-built and
 stays that way. Goal: one real problem (AC N-1 contingency analysis) solved exactly, validated
@@ -12,9 +14,10 @@ The name: Kron reduction, the classic network-reduction method.
 
 ## Plan (agreed with the owner)
 1. Done: the Python engine (load flow, N-1, readers, tests) brought over on its own.
-2. A one-command benchmark against pandapower and lightsim2grid, published with the numbers
-   where Kron loses. Bring back the large MATPOWER cases (up to case9241pegase).
-3. Validate every outage against MATPOWER (Octave) and pandapower: |V| within 1e-8 pu and the
+2. Done: a one-command benchmark against pandapower and lightsim2grid (`bench/run.py`),
+   published with the numbers where Kron loses.
+3. Next: bring back the large MATPOWER cases and validate every outage against MATPOWER
+   (Octave): |V| within 1e-8 pu and the
    same converged / islanded / failed verdict. Generated report, run in CI.
 4. C++ engine and command-line program (no Python needed to run it). Python stays for the
    validation and benchmark scripts and, late, a thin optional wrapper. The Python engine here
@@ -24,9 +27,7 @@ The name: Kron reduction, the classic network-reduction method.
 6. README, 5-minute demo, short technical report. A study guide for the owner is written with
    each phase (power-system side and software side): what was built, why, interview questions.
 
-Baseline measured 2026-11-11 (4 cores, per outage): Kron 1.0 / 4.1 / 26.9 ms on 118 / 1,354 /
-9,241 buses; pandapower 35 / 69 / 334 ms; lightsim2grid 0.07 / 0.98 / 11.9 ms, but it gave no
-result for 563 of 1,991 outages on case1354pegase (cause not confirmed).
+Measured numbers: docs/BENCHMARK.md (made by `python bench/run.py --large --write`).
 
 ## Rules
 - Do not change solver maths unless asked. After a refactor, show old and new outputs match.
@@ -36,6 +37,8 @@ result for 563 of 1,991 outages on case1354pegase (cause not confirmed).
 - Commits: authored and committed as the owner, with no Claude attribution lines in the message
   (owner's instruction). In a fresh clone set `git config --local user.name` / `user.email` to
   the owner's GitHub identity before committing; ask the owner for it if it is not set.
+- Keep NOTES.md current: update it at the end of each step and before a long session's memory
+  is compacted (where the work stands, what was learned, what is next).
 - Write for a reader who is not a programmer: plain words in the README, docs and messages.
 
 ## Layout
@@ -50,6 +53,7 @@ gridcore.py  prep_case (validation, islands), loadflow (fallback chain, failure_
              solve_case (on a model.Case), CASES (small examples)
 model.py     element model: Case with bus / branch / gen / load / shunt tables
 formats.py   readers: MATPOWER .m, IEEE CDF, CSV
+bench/       run.py: the benchmark against pandapower and lightsim2grid (its own requirements.txt)
 tools/       reference_pf.py (makes tests/data/reference_pf.json with PYPOWER),
              validation_report.py (writes docs/VALIDATION.md)
 tests/       python -m pytest -q
