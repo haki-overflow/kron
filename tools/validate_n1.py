@@ -1,0 +1,185 @@
+"""Kron's N-1 against MATPOWER itself, outage by outage.
+
+The reference is made by tools/matpower_n1.m (MATPOWER 8.0 in Octave): for every
+branch of a case, MATPOWER's own answer with that branch out. This script solves
+the same outages with Kron on the same `.m` file and compares:
+  verdict   solved, solved with buses cut off (the same buses?), or no solution
+  voltage   the largest difference in |V| over the buses still supplied
+
+    python tools/validate_n1.py REFERENCE_DIR MATPOWER_DATA_DIR [case ...]
+        --write   write docs/VALIDATION_N1.md
+        --store   keep the reference of the small cases in tests/data/n1_matpower/
+                  (what tests/test_n1_matpower.py checks on every push)
+"""
+import argparse
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import formats  # noqa: E402
+import gridcore  # noqa: E402
+import n1  # noqa: E402
+
+STORE = ROOT / "tests" / "data" / "n1_matpower"
+SMALL = 300          # cases up to this many buses are stored for the test suite
+CASES = ["case9", "case14", "case24_ieee_rts", "case30", "case39", "case57", "case118",
+         "case300", "case1354pegase", "case2383wp", "case2869pegase", "case9241pegase"]
+
+
+def reference(ref_dir, name):
+    """(k, success, vm) from the parts matpower_n1.m wrote: k the branch rows
+    (1-based, 0 = base case), vm one row of |V| per k (NaN = not supplied)."""
+    ks, ok, vm = [], [], []
+    for meta in sorted(Path(ref_dir).glob(f"{name}.*.meta.csv")):
+        m = np.loadtxt(meta, delimiter=",", skiprows=1, ndmin=2)
+        v = np.fromfile(str(meta).replace(".meta.csv", ".vm.f64"))
+        ks.append(m[:, 0].astype(int))
+        ok.append(m[:, 1] != 0)
+        vm.append(v.reshape(len(m), -1))
+    if not ks:
+        return None
+    ks, ok, vm = np.concatenate(ks), np.concatenate(ok), np.vstack(vm)
+    o = np.argsort(ks)
+    return ks[o], ok[o], vm[o]
+
+
+def stored(name):
+    """The reference kept in the repository (small cases), or None."""
+    f = STORE / f"{name}.npz"
+    if not f.exists():
+        return None
+    d = np.load(f)
+    return d["k"], d["success"], d["vm"]
+
+
+def grid_of(text, name):
+    c = formats.read_case(f"{name}.m", text)
+    b, l, probs, _ = gridcore.prep_case(c["bus"], c["lines"], dict(
+        base=c["base"], taps=True, shunts=True, qlim=False))
+    if probs:
+        raise ValueError(f"{name}: {probs}")
+    return b, l, n1.Grid(b, l, False)
+
+
+def compare(text, name, ref, tol=None):
+    """One row of the report. Kron's bus and branch rows are the file's rows.
+    tol: Kron's stopping tolerance (largest power mismatch, pu); None = its default."""
+    ks, ok_ref, vm_ref = ref
+    default = n1.TOL
+    n1.TOL = tol or default
+    try:
+        b, l, grid = grid_of(text, name)
+        return _compare(b, l, grid, name, ks, ok_ref, vm_ref)
+    finally:
+        n1.TOL = default
+
+
+def _compare(b, l, grid, name, ks, ok_ref, vm_ref):
+    if vm_ref.shape[1] != len(b) or ks.max() > len(l):
+        raise ValueError(f"{name}: the reference has {vm_ref.shape[1]} buses, Kron {len(b)}")
+    r = dict(case=name, buses=len(b), outages=int((ks > 0).sum()), split=0, both=0, worst=0.0,
+             worst_k=0, kron_only=[], matpower_only=[], neither=[], other_cut=[], slack_only=0,
+             base=np.nan)
+    t0 = time.perf_counter()
+    for k, ok, vm in zip(ks, ok_ref, vm_ref):
+        if k == 0:                                   # the base case
+            if grid.Vb is not None and ok:
+                r["base"] = float(np.abs(grid.Vb - vm).max())
+            continue
+        try:
+            V, _, cut = grid.outage(k - 1)
+            mine = True
+        except Exception:
+            mine = False
+        if mine and not ok and len(cut) == len(b) - 1:
+            r["slack_only"] += 1                     # nothing left to solve but the slack bus
+            continue
+        if not (mine and ok):
+            r["kron_only" if mine else "matpower_only" if ok else "neither"].append(int(k))
+            continue
+        dark = np.zeros(len(b), bool)
+        dark[cut] = True
+        r["split"] += bool(len(cut))
+        if not np.array_equal(dark, np.isnan(vm)):
+            r["other_cut"].append(int(k))
+            continue
+        r["both"] += 1
+        d = float(np.abs(V - vm)[~dark].max())
+        if d > r["worst"]:
+            r["worst"], r["worst_k"] = d, int(k)
+    r["seconds"] = time.perf_counter() - t0
+    return r
+
+
+def e(x):
+    return "-" if not np.isfinite(x) else f"{x:.1e}"
+
+
+def some(ks):
+    return "-" if not ks else f"{len(ks)} (rows {', '.join(map(str, ks[:6]))}{', ...' if len(ks) > 6 else ''})"
+
+
+def report(rows):
+    out = ["# Validation: Kron's N-1 against MATPOWER, outage by outage", "",
+           "Made by `python tools/validate_n1.py --write`. The reference is MATPOWER 8.0 itself, run",
+           "in GNU Octave by `tools/matpower_n1.m` on MATPOWER's own case files: every branch taken",
+           "out in turn, the part of the grid still connected to a reference bus solved with `runpf`",
+           "(Newton-Raphson to 1e-10 pu, generator Q limits off). Kron solves the same outages on the",
+           "same files with its fast N-1 (`n1.py`).", "",
+           "Kron stops when the largest power mismatch is below a tolerance. The voltage columns show",
+           "the largest difference in |V| from MATPOWER over every outage both solved and every bus",
+           "still supplied, at Kron's default tolerance (1e-8 pu) and at a tighter one (1e-10 pu).", "",
+           "| Case | Buses | Outages | Split the grid | Solved by both | \\|V\\| difference, 1e-8 | \\|V\\| difference, 1e-10 |",
+           "|---|---:|---:|---:|---:|---:|---:|"]
+    for r in rows:
+        out.append(f"| {r['case']} | {r['buses']:,} | {r['outages']:,} | {r['split']:,} | "
+                   f"{r['both']:,} | {e(r['worst'])} | {e(r['tight'])} |")
+    out += ["", "Where the two did not both give an answer, or cut off different buses:", "",
+            "| Case | Only the slack bus left | Only Kron solved | Only MATPOWER solved | Neither solved | Different buses cut off |",
+            "|---|---:|---|---|---|---|"]
+    for r in rows:
+        out.append(f"| {r['case']} | {r['slack_only'] or '-'} | {some(r['kron_only'])} | "
+                   f"{some(r['matpower_only'])} | {some(r['neither'])} | {some(r['other_cut'])} |")
+    out += ["", "Rows are branch rows of the case file, counted from 1. \"Only the slack bus left\": the",
+            "outage cuts every other bus off, so there is nothing to solve; Kron reports all of them",
+            "as cut off and MATPOWER cannot run a one-bus case.", ""]
+    return "\n".join(out)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("reference")
+    ap.add_argument("data")
+    ap.add_argument("cases", nargs="*")
+    ap.add_argument("--write", action="store_true")
+    ap.add_argument("--store", action="store_true")
+    a = ap.parse_args()
+    rows = []
+    for name in a.cases or CASES:
+        ref = reference(a.reference, name)
+        if ref is None:
+            print(f"{name}: no reference in {a.reference}, skipped", file=sys.stderr)
+            continue
+        text = (Path(a.data) / f"{name}.m").read_text()
+        r = compare(text, name, ref)
+        r["tight"] = compare(text, name, ref, 1e-10)["worst"]
+        rows.append(r)
+        print(f"{name:16s} {r['outages']:6d} outages  both {r['both']:6d}  worst {e(r['worst'])} "
+              f"(row {r['worst_k']}), tight {e(r['tight'])}  slack only {r['slack_only']}  only Kron {len(r['kron_only'])}  only MATPOWER "
+              f"{len(r['matpower_only'])}  neither {len(r['neither'])}  other cut "
+              f"{len(r['other_cut'])}  [{r['seconds']:.0f} s]", file=sys.stderr, flush=True)
+        if a.store and r["buses"] <= SMALL:
+            STORE.mkdir(parents=True, exist_ok=True)
+            np.savez_compressed(STORE / f"{name}.npz", k=ref[0], success=ref[1], vm=ref[2])
+    text = report(rows)
+    print(text)
+    if a.write:
+        (ROOT / "docs" / "VALIDATION_N1.md").write_text(text)
+
+
+if __name__ == "__main__":
+    main()
