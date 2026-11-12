@@ -1,0 +1,218 @@
+# Design: the C++ engine
+
+Status: proposed, 2026-11-12. Nothing here is built yet. This document fixes what the C++ engine
+must do, how it is checked and in what order it is built, so that any session can implement a
+milestone against it. Change it only with the owner's agreement, and record why.
+
+## 1. What is being built
+
+A C++ library and a command-line program, `kron`, that reads a MATPOWER case file and runs an
+exact AC N-1: every branch (line or transformer) taken out in turn, the AC load flow solved again
+for each, and the result reported. No Python is needed to build or run it.
+
+What "exact" means here, and must stay true:
+
+- every outage is solved on the full AC equations to a stated tolerance, not screened or
+  approximated;
+- an outage that splits the grid is answered: the part still connected to a slack bus is solved
+  and the buses cut off are reported;
+- an outage with no solution is reported as such, never dropped silently.
+
+Out of scope for this design (later, each with its own note): generator Q limits inside N-1,
+generator outages, N-2, GPU.
+
+## 2. What it is measured against
+
+Both yardsticks already exist in the repository; no milestone is done until it passes them.
+
+**Correctness** (`tools/validate_n1.py`, docs/VALIDATION_N1.md): MATPOWER 8.0's answer to all
+26,349 branch outages of twelve cases. The C++ engine must give the same verdict for every outage
+and |V| within 1e-8 pu at a tolerance of 1e-10 pu. The Python engine passes this today.
+
+**Speed** (`bench/run.py`, docs/BENCHMARK.md), per outage, one core, 4-core cloud machine:
+
+| Case | Kron (Python) | lightsim2grid | Outages lightsim2grid does not answer |
+|---|---:|---:|---:|
+| 1,354 buses | 4.0 ms | 0.92 ms | 563 of 1,991 |
+| 2,869 buses | 7.2 ms | 2.5 ms | 778 of 4,582 |
+| 9,241 buses | 27.6 ms | 11.6 ms | 1,675 of 16,049 |
+
+Targets, not promises. If one is missed, the README says so with the measured number.
+
+- T1: every outage answered, one core, per outage at or below lightsim2grid on the three cases.
+- T2: half of lightsim2grid's time per outage on the three cases.
+- T3: full N-1 of the 9,241-bus case in under 60 s on 4 cores (lightsim2grid: 3.1 min, one core).
+
+## 3. Where the time goes today
+
+Measured on the Python engine (`n1.py`), per outage:
+
+| | 1,354 buses | 9,241 buses |
+|---|---:|---:|
+| Unknowns in the Jacobian | 2,447 | 17,036 |
+| Factorisations per outage | 1.06 | 1.06 |
+| One factorisation (SuperLU) | 1.34 ms | 11.5 ms |
+| One solve with the factors | 0.29 ms | 2.0 ms |
+| First step from the base factors (Woodbury) | 0.75 ms | 4.7 ms |
+| Jacobian values | 0.13 ms | 1.4 ms |
+| Total | 3.9 ms | 27.4 ms |
+
+One factorisation per outage is the largest single cost, then the solves.
+
+**Can the factorisation be avoided altogether?** `bench/prototype_no_refactor.py` takes every
+Newton step of an outage with the base-case factors plus a low-rank correction for the outage,
+and falls back to the normal path when that converges too slowly:
+
+| Case | Outages solved with no new factorisation | Steps (mean; 90 % within) |
+|---|---:|---:|
+| case118 | 96.8 % | 5.4; 8 |
+| case300 | 76.6 % | 6.4; 9 |
+| case1354pegase | 96.9 % | 5.1; 8 |
+| case2869pegase | 97.6 % | 5.0; 7 |
+| case9241pegase (every 8th outage) | 96.6 % | 4.8; 8 |
+
+Same verdicts and the same voltages (within 1e-8 pu) as the normal path. So about 97 % of
+outages on realistic grids need only solves, about five of them, plus one small set-up. Whether
+that beats "one new factorisation and two solves" depends on how much cheaper a solve is than a
+factorisation in the C++ solver, which is not known until it is measured. The design therefore
+builds both and lets the benchmark choose (milestone M2).
+
+## 4. Structure
+
+```
+cpp/
+  include/kron/   case.hpp      the case as flat arrays (section 5)
+                  reader.hpp    MATPOWER .m -> Case
+                  ybus.hpp      branch admittances, sparse Ybus with fixed pattern
+                  jacobian.hpp  Jacobian in one fixed sparsity pattern and ordering
+                  lu.hpp        thin interface over the sparse LU (section 6)
+                  newton.hpp    one load flow on a given Ybus and set of free unknowns
+                  islands.hpp   bridges and the buses each one cuts off
+                  n1.hpp        the contingency engine
+  src/            one .cpp per header
+  app/kron.cpp    the command-line program
+  tests/          unit tests of each piece (doctest, single header)
+tests/            pytest: the C++ program against the Python engine and MATPOWER's answers
+```
+
+Rules: C++17, CMake, no global state, no allocation inside the per-outage loop (each thread owns
+one workspace sized at set-up), every public function documented with its units and index base.
+One external dependency, the sparse LU; anything else needs the owner's agreement.
+
+## 5. Data
+
+Everything per unit, 0-based rows in file order, structure of arrays:
+
+- **Case**: `n_bus`, `n_branch`, base MVA; per bus: type (slack / PV / PQ), voltage set-point,
+  P and Q injected (generation minus load), shunt G and B, the file's bus number; per branch:
+  from, to, R, X, B, tap, shift, rating, in service.
+- **Ybus**: compressed sparse rows with every diagonal stored, values complex. For each branch,
+  the four positions its admittances occupy, so that taking it out is four subtractions on a
+  copy of the values, with no change of pattern.
+- **Jacobian**: one pattern for the whole run, as in `n1.Jacobian`: every non-slack bus has an
+  angle slot and a magnitude slot; a slot that a solve holds fixed (a PV bus's magnitude, both
+  slots of a bus that is cut off) becomes an identity row and column. One fill-reducing ordering
+  serves every outage.
+
+The reader must reproduce `formats.read_matpower` + `gridcore.prep_case` exactly (generators
+summed per bus, bus types, branch model with the From half of the charging behind the tap). Test:
+identical tables from both readers on all twelve cases.
+
+## 6. The sparse LU
+
+Use **KLU** (SuiteSparse), the solver built for circuit and power-grid matrices and the one
+lightsim2grid uses, behind `lu.hpp`: `analyze` once (ordering and symbolic factorisation),
+`factor`, `refactor` (new values, same pattern and pivots), `solve`. Licence: LGPL-2.1-or-later,
+linked as a library; state it in the README and confirm the terms before the first release that
+ships a binary.
+
+`lu.hpp` hides KLU so a second implementation can stand beside it later: Kron's own left-looking
+LU with solves that exploit sparse right-hand sides (a unit vector reaches only part of the
+factors). That is where a further gain over KLU would come from, and it is the piece that would
+show the most depth. It is optional (M5) and only worth doing if the M2 profile says solves
+dominate.
+
+## 7. The algorithm
+
+Set-up, once per case: read, build Ybus and the branch positions, find the bridges and the buses
+each cuts off (Tarjan, as `n1.cut_sets`), solve the base case, analyse and factorise its
+Jacobian `J0`.
+
+Per outage, in a thread's own workspace:
+
+1. Copy the Ybus values, subtract the branch's four admittances. Mark the slots of buses cut off
+   as fixed.
+2. Start from the base-case voltages (cut-off buses at zero).
+3. Iterate until the largest power mismatch on the free slots is below the tolerance:
+   - **Strategy A, refactor**: step 1 from `J0` and a low-rank (Woodbury) correction, since the
+     outage changes `J0` only in the rows and columns of the branch's ends; later steps
+     refactorise the Jacobian at the current point, reusing the factors once the mismatch is
+     small and falling fast. This is what `n1.py` does.
+   - **Strategy B, no refactor**: every step from `J0` and the same low-rank correction, set up
+     once per outage. If the mismatch stops falling by half per step, switch to A.
+4. Not converged within the iteration limit: solve again from a flat start with A, as
+   `studies.outage` does. Still not converged: report "no solution".
+5. Write the result: verdict, buses cut off, lowest voltage, violations, overloads.
+
+The answers do not depend on the strategy: both stop on the same full AC mismatch. Only the
+time differs.
+
+Tolerance: 1e-10 pu by default (the validation shows 1e-8 leaves voltages within 1.3e-7 pu and
+1e-10 within 7e-10 pu, for about 4 % more time in the Python engine).
+
+## 8. Threads
+
+Outages are independent. The base-case data and `J0`'s factors are shared read-only; each thread
+has its own Ybus values, Jacobian values, factors for strategy A and vectors. Outages are handed
+out in chunks from a shared counter; results go to a preallocated slot per outage, so the output
+does not depend on the number of threads. Check before relying on it: that KLU's solve may be
+called from several threads on the same factors, each with its own work arrays.
+
+## 9. The command-line program
+
+```
+kron pf  case.m                      one load flow: voltages, losses, iterations
+kron n1  case.m [--threads N] [--tol 1e-10] [--vmin 0.95 --vmax 1.10]
+                [--out results.csv] [--voltages v.f64]
+kron version
+```
+
+`--voltages` writes |V| per outage in the same layout as `tools/matpower_n1.m`, so
+`tools/validate_n1.py` can compare the C++ engine with MATPOWER unchanged. Results table: one
+row per outage, the columns of `n1.COLUMNS`. Exit code 0 when the run completed (outages without
+a solution are results, not errors); non-zero for a file that cannot be read or a base case that
+does not solve, with a message in plain words.
+
+## 10. Milestones
+
+Each ends with its gate measured and written into docs/, and NOTES.md updated.
+
+| | Build | Gate |
+|---|---|---|
+| M0 | CMake project, reader, Ybus, `kron pf`; CI builds and tests on Linux | Reader tables identical to Python's on 12 cases; base-case \|V\| within 1e-9 pu of MATPOWER on 12 cases |
+| M1 | N-1 the plain way: new factorisation every Newton step, bridges and islands, results table, `--voltages` | Same verdict as MATPOWER on all 26,349 outages; \|V\| within 1e-8 pu; time per outage recorded beside lightsim2grid |
+| M2 | Reuse between outages: strategies A and B, chosen by measurement | M1's gate still passes; T1 met, T2 reported |
+| M3 | Threads | Identical output for 1, 2 and 4 threads; speed-up on 4 cores reported; T3 reported |
+| M4 | Release: binaries for Linux, Windows and macOS, thin Python wrapper, `bench/run.py` gains a C++ column, README and 5-minute demo | A fresh machine reproduces the validation of the small cases and the benchmark of the default cases in 5 minutes |
+| M5 (optional) | Own sparse LU with sparse right-hand sides | Only if M2's profile shows solves dominate; must beat KLU on the benchmark to be kept |
+
+Who does what: M2 (and M5) need the most judgement; M0, M1, M3 and M4 are implementation against
+fixed tests.
+
+## 11. Risks
+
+- **lightsim2grid stays faster per outage.** Possible: it is well written and uses the same
+  solver. Kron's claim is then "every outage answered and verified, at comparable speed, and
+  faster on several cores", and the README says exactly that.
+- **KLU and threads.** If its solve is not safe on shared factors, each thread factorises `J0`
+  once for itself: more memory and a one-off cost per thread, no change to the design.
+- **Outages that cut off many buses** change many slots, so the low-rank correction does not
+  apply (the Python engine's limit is 16 slots). They take strategy A with a fresh
+  factorisation. They are few (4 of 411 on case300, none on the pegase cases).
+- **Windows build of SuiteSparse.** Use a package manager's build (vcpkg or conda-forge) in CI;
+  if that proves fragile, M5's own LU removes the dependency.
+
+## 12. Open questions for the owner
+
+1. Default tolerance 1e-10 pu instead of 1e-8 (recommended).
+2. KLU as the solver, under LGPL, stated in the README (recommended).

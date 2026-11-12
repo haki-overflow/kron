@@ -101,14 +101,27 @@ Left for later:
 - N-1 with generator Q limits on is not validated against MATPOWER yet.
 - Generator outages are not in the engine yet (plan step 5).
 
-## Next: step 4, the C++ engine
+## Step 4, the C++ engine: design written (2026-11-12), waiting for the owner
 
-Start with a written design (docs/DESIGN.md) before any code, agreed with the owner: data
-layout, the sparse solver library (KLU is the candidate), how the factorisation is reused
-between outages, the command-line program, the build, and how each piece is tested against the
-Python engine and the stored MATPOWER answers. The owner wants this design done with the
-strongest model available; other sessions then implement against it. Write the study guide for
-steps 1 to 3 (power-system side and software side) alongside.
+docs/DESIGN.md is the design: structure, data layout, the algorithm, threads, the command-line
+program, milestones M0 to M5 with a gate each, risks. Nothing is built yet.
+
+Measured for it:
+- Profile of n1.py per outage: about one factorisation (1.34 ms at 1,354 buses, 11.5 ms at
+  9,241), two solves (0.29 / 2.0 ms each) and the Woodbury first step (0.75 / 4.7 ms).
+- `bench/prototype_no_refactor.py`: about 97 % of outages on the pegase cases (77 % on case300)
+  converge with no new factorisation at all, in about five solves, with the same answers. In
+  Python that is only 10 to 15 % faster, because solves are slow there; whether it wins in C++
+  depends on the cost of a solve against a factorisation in KLU. The design builds both
+  strategies and lets the benchmark choose (M2).
+- This machine has g++ 13, cmake 3.28 and the KLU runtime library; the KLU headers
+  (libsuitesparse-dev) are not installed yet.
+
+Waiting for the owner on: (1) default tolerance 1e-10 instead of 1e-8, (2) KLU under LGPL as
+the sparse solver, (3) go-ahead for M0.
+
+Also promised and not written yet: the study guide for steps 1 to 3 (power-system side and
+software side, with interview questions).
 
 ## Open items
 
