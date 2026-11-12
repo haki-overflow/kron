@@ -20,7 +20,7 @@ The name: Kron reduction, the classic network-reduction method.
    itself: the same verdict everywhere, |V| within 1.3e-7 pu (7e-10 at a tighter tolerance).
    docs/VALIDATION_N1.md; the cases up to 300 buses run in the tests.
 4. Next: C++ engine and command-line program, built to docs/DESIGN.md (milestones M0 to M5,
-   each with a measured gate): (no Python needed to run it). Python stays for the
+   each with a measured gate). No Python is needed to run it. Python stays for the
    validation and benchmark scripts and, late, a thin optional wrapper. The Python engine here
    stays in the tests as an independent second implementation until the C++ one is validated.
 5. Multi-core across outages, generator outages, report only new violations. Then an honest GPU
