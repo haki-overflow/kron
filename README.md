@@ -18,8 +18,8 @@ the parts worth going deep on; they are the starting point here.
 |---|---|
 | Python reference engine: load flow and exact N-1 | here, tested |
 | Benchmark against pandapower and lightsim2grid, one command | here |
-| Every outage checked against MATPOWER itself, up to 9,241 buses | next |
-| C++ engine and command-line program | planned |
+| Every outage checked against MATPOWER itself, up to 9,241 buses | here |
+| C++ engine and command-line program | next |
 | Multi-core | planned |
 
 ## What is here
@@ -32,20 +32,40 @@ n1.py         the fast exact N-1: one ordering for every outage, a low-rank (Woo
               step from the base-case factors, bridges found once for grid-splitting outages
 gridcore.py   case validation, the load-flow fallback chain
 formats.py    readers: MATPOWER .m, IEEE common data format, CSV      model.py  element model
-tests/        100 tests; tools/ makes the validation report; bench/ the benchmark
+tests/        119 tests; tools/ makes the validation reports; bench/ the benchmark
 ```
 
 ## Validation
 
-The load flow is checked on every push against MATPOWER's algorithms (run through PYPOWER, its
-Python port) on seven standard cases from 9 to 118 buses. Largest differences: |V| 2.4e-12 pu,
-angle 1.4e-10°, generator P and Q 6e-9 MW / MVAr, which is the rounding of the stored reference.
-Table and method: [docs/VALIDATION.md](docs/VALIDATION.md).
+**Every outage, against MATPOWER itself.** MATPOWER 8.0 (in GNU Octave) solved every branch
+outage of twelve of its own cases, 26,349 outages in all; Kron solved the same outages on the
+same files.
 
-The fast N-1 is checked against the plain definition in `studies.py` on the same cases.
+| Case | Outages | Split the grid | Solved by both | No solution in either | Largest \|V\| difference (pu) |
+|---|---:|---:|---:|---:|---:|
+| 7 cases, 9 to 118 buses | 420 | 27 | 417 | 1 | 1.3e-7 |
+| 300 buses | 411 | 85 | 391 | 19 | 7.6e-9 |
+| 1,354 buses | 1,991 | 561 | 1,989 | 2 | 1.3e-9 |
+| 2,383 buses | 2,896 | 644 | 2,894 | 2 | 3.7e-9 |
+| 2,869 buses | 4,582 | 778 | 4,582 | 0 | 1.3e-9 |
+| 9,241 buses | 16,049 | 1,665 | 16,039 | 10 | 8.1e-9 |
 
-Not done yet: a check against MATPOWER itself (not its port), cases above 118 buses, and a check
-of the N-1 results against an outside tool.
+- The verdict is the same for every outage: solved, solved with the same buses cut off, or no
+  solution. There is no outage that only one of the two solves. (Three outages leave nothing
+  but the slack bus; they are in neither column.)
+- The voltage differences are those at Kron's default stopping tolerance (a power mismatch of
+  1e-8 pu). At 1e-10 pu every case is within 7e-10 pu, for about 4 % more time.
+- One outage of the 2,383-bus case shows why the starting point matters: started from the
+  voltages stored in the case file, MATPOWER lands on a second, low-voltage solution (0.38 pu);
+  started from the solved base case, as Kron does, it gives Kron's answer (0.89 pu).
+
+Full table, the method and how to reproduce it: [docs/VALIDATION_N1.md](docs/VALIDATION_N1.md).
+The cases up to 300 buses are checked again by the test suite on every push.
+
+**The base-case load flow** matches MATPOWER's algorithms (through PYPOWER, its Python port) to
+round-off on seven cases: [docs/VALIDATION.md](docs/VALIDATION.md).
+
+Not validated yet: N-1 with generator reactive limits switched on, and outages of generators.
 
 ## How fast, and against what
 
@@ -73,7 +93,7 @@ Needs Python 3.
 
 ```
 pip install -r requirements.txt
-python -m pytest -q                    # 100 tests, about 20 s
+python -m pytest -q                    # 119 tests, about 20 s
 python tools/validation_report.py      # the comparison with MATPOWER
 
 pip install -r bench/requirements.txt

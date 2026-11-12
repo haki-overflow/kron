@@ -130,6 +130,10 @@ def report(rows):
            "out in turn, the part of the grid still connected to a reference bus solved with `runpf`",
            "(Newton-Raphson to 1e-10 pu, generator Q limits off). Kron solves the same outages on the",
            "same files with its fast N-1 (`n1.py`).", "",
+           "To reproduce: install GNU Octave, unpack MATPOWER 8.0, then for each case",
+           "`tools/matpower_n1.sh MATPOWER_DIR OUT_DIR CASE PARTS` (about one part per 150 outages)",
+           "and `python tools/validate_n1.py OUT_DIR MATPOWER_DIR/data --write`. MATPOWER needs about",
+           "an hour on four cores for the 9,241-bus case.", "",
            "Kron stops when the largest power mismatch is below a tolerance. The voltage columns show",
            "the largest difference in |V| from MATPOWER over every outage both solved and every bus",
            "still supplied, at Kron's default tolerance (1e-8 pu) and at a tighter one (1e-10 pu).", "",
@@ -146,7 +150,11 @@ def report(rows):
                    f"{some(r['matpower_only'])} | {some(r['neither'])} | {some(r['other_cut'])} |")
     out += ["", "Rows are branch rows of the case file, counted from 1. \"Only the slack bus left\": the",
             "outage cuts every other bus off, so there is nothing to solve; Kron reports all of them",
-            "as cut off and MATPOWER cannot run a one-bus case.", ""]
+            "as cut off and MATPOWER cannot run a one-bus case.", "",
+            "MATPOWER starts every outage from the solved base case, as Kron does. Started from the",
+            "voltages stored in the case file it lands on a second, low-voltage solution for branch",
+            "row 2492 of case2383wp (lowest voltage 0.38 pu, against 0.89 pu from the base case or a",
+            "flat start): those stored voltages are up to 0.125 pu from the case's own solution.", ""]
     return "\n".join(out)
 
 

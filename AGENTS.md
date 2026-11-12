@@ -16,10 +16,10 @@ The name: Kron reduction, the classic network-reduction method.
 1. Done: the Python engine (load flow, N-1, readers, tests) brought over on its own.
 2. Done: a one-command benchmark against pandapower and lightsim2grid (`bench/run.py`),
    published with the numbers where Kron loses.
-3. Next: bring back the large MATPOWER cases and validate every outage against MATPOWER
-   (Octave): |V| within 1e-8 pu and the
-   same converged / islanded / failed verdict. Generated report, run in CI.
-4. C++ engine and command-line program (no Python needed to run it). Python stays for the
+3. Done: every outage of twelve MATPOWER cases (up to 9,241 buses) checked against MATPOWER
+   itself: the same verdict everywhere, |V| within 1.3e-7 pu (7e-10 at a tighter tolerance).
+   docs/VALIDATION_N1.md; the cases up to 300 buses run in the tests.
+4. Next: C++ engine and command-line program (no Python needed to run it). Python stays for the
    validation and benchmark scripts and, late, a thin optional wrapper. The Python engine here
    stays in the tests as an independent second implementation until the C++ one is validated.
 5. Multi-core across outages, generator outages, report only new violations. Then an honest GPU
@@ -54,7 +54,8 @@ gridcore.py  prep_case (validation, islands), loadflow (fallback chain, failure_
 model.py     element model: Case with bus / branch / gen / load / shunt tables
 formats.py   readers: MATPOWER .m, IEEE CDF, CSV
 bench/       run.py: the benchmark against pandapower and lightsim2grid (its own requirements.txt)
-tools/       reference_pf.py (makes tests/data/reference_pf.json with PYPOWER),
+tools/       matpower_n1.m / .sh (MATPOWER in Octave on every outage), validate_n1.py (Kron
+             against it, writes docs/VALIDATION_N1.md); reference_pf.py (makes tests/data/reference_pf.json with PYPOWER),
              validation_report.py (writes docs/VALIDATION.md)
 tests/       python -m pytest -q
 ```

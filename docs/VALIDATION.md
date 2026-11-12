@@ -21,13 +21,13 @@ the same comparison runs in the test suite (`tests/test_reference.py`) on every 
 
 | Case | Buses | Branches | Generators | NR iterations | Solve (ms) | max Δ\|V\| (pu) | max Δangle (°) | max Δangle DC (°) | max ΔP gen (MW) | max ΔQ gen (MVAr) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| case9 | 9 | 9 | 3 | 4 | 6.2 | 5.0e−13 | 5.0e−11 | 4.2e−11 | 4.5e−9 | 3.5e−9 |
-| case14 | 14 | 20 | 5 | 4 | 4.7 | 4.3e−13 | 4.6e−11 | 4.8e−11 | 2.1e−9 | 2.7e−9 |
-| case24_ieee_rts | 24 | 38 | 33 | 4 | 4.8 | 3.9e−13 | 5.0e−11 | 4.8e−11 | 6.8e−10 | 4.8e−9 |
-| case30 | 30 | 41 | 6 | 4 | 4.7 | 4.9e−13 | 5.0e−11 | 5.0e−11 | 3.2e−9 | 4.9e−9 |
-| case39 | 39 | 46 | 10 | 4 | 4.7 | 9.9e−13 | 1.4e−10 | 4.9e−11 | 1.3e−9 | 6.3e−9 |
-| case57 | 57 | 80 | 7 | 4 | 5.0 | 2.4e−12 | 1.4e−10 | 5.0e−11 | 4.6e−9 | 3.4e−9 |
-| case118 | 118 | 186 | 54 | 5 | 5.9 | 5.0e−13 | 4.9e−11 | 5.0e−11 | 1.3e−9 | 4.9e−9 |
+| case9 | 9 | 9 | 3 | 4 | 5.1 | 5.0e−13 | 5.0e−11 | 4.2e−11 | 4.5e−9 | 3.5e−9 |
+| case14 | 14 | 20 | 5 | 4 | 4.8 | 4.3e−13 | 4.6e−11 | 4.8e−11 | 2.1e−9 | 2.7e−9 |
+| case24_ieee_rts | 24 | 38 | 33 | 4 | 4.9 | 3.9e−13 | 5.0e−11 | 4.8e−11 | 6.8e−10 | 4.8e−9 |
+| case30 | 30 | 41 | 6 | 4 | 5.0 | 4.9e−13 | 5.0e−11 | 5.0e−11 | 3.2e−9 | 4.9e−9 |
+| case39 | 39 | 46 | 10 | 4 | 5.2 | 9.9e−13 | 1.4e−10 | 4.9e−11 | 1.3e−9 | 6.3e−9 |
+| case57 | 57 | 80 | 7 | 4 | 5.5 | 2.4e−12 | 1.4e−10 | 5.0e−11 | 4.6e−9 | 3.4e−9 |
+| case118 | 118 | 186 | 54 | 5 | 6.4 | 5.0e−13 | 4.9e−11 | 5.0e−11 | 1.3e−9 | 4.9e−9 |
 
 Largest difference over every case: |V| 2.4e−12 pu, angle 1.4e−10°,
 DC angle 5.0e−11°, generator P 4.6e−9 MW and Q 6.3e−9 MVAr.
@@ -40,5 +40,5 @@ The test suite fails above |V| 1e−9 pu, angle 1e−7°, DC angle 1e−8°, P a
 - Generators with infinite Q limits: PYPOWER gives no Q (NaN) there, MATPOWER 6+ puts finite
   stand-ins; such a generator is alone at its bus and takes the bus's Q, which the tests check
   against the bus instead.
-- Cases above 118 buses (case300, case1354pegase, case2383wp) matched just as closely up to
-  v3.3 and were taken out of the suite in v3.4; they come back with the benchmark.
+- Larger cases, up to 9,241 buses, are checked outage by outage against MATPOWER itself:
+  docs/VALIDATION_N1.md.

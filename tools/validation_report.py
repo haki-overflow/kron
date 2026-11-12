@@ -110,8 +110,8 @@ The test suite fails above |V| 1e−9 pu, angle 1e−7°, DC angle 1e−8°, P a
 - Generators with infinite Q limits: PYPOWER gives no Q (NaN) there, MATPOWER 6+ puts finite
   stand-ins; such a generator is alone at its bus and takes the bus's Q, which the tests check
   against the bus instead.
-- Cases above 118 buses (case300, case1354pegase, case2383wp) matched just as closely up to
-  v3.3 and were taken out of the suite in v3.4; they come back with the benchmark.
+- Larger cases, up to 9,241 buses, are checked outage by outage against MATPOWER itself:
+  docs/VALIDATION_N1.md.
 """
 
 

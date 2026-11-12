@@ -4,7 +4,7 @@ Kept up to date by the AI agent at the end of each step and before a long sessio
 compacted, so that a new session (or the owner) can pick the work up from this file alone.
 Read with AGENTS.md (the aim, the plan, the rules).
 
-Last updated: 2026-11-11.
+Last updated: 2026-11-12.
 
 ## The repositories
 
@@ -34,7 +34,7 @@ Last updated: 2026-11-11.
 1. The app was split out to `gridlens-workspace`; the engine was brought here (load flow, N-1,
    readers, 100 tests).
 2. Benchmark: `bench/run.py` (see below).
-3. Validation tool and tests for the cases up to 300 buses (117 tests).
+3. Validation against MATPOWER itself, every outage of twelve cases (119 tests).
 
 ## Step 2, the benchmark: what was learned
 
@@ -66,22 +66,25 @@ Last updated: 2026-11-11.
   not the base case, and then fails or lands elsewhere. The script puts the base-case voltages
   back before each outage.
 
-## Step 3, validation against MATPOWER: in progress (2026-11-11)
+## Step 3, validation against MATPOWER: done (2026-11-12)
 
 How: `tools/matpower_n1.sh MATPOWER_DIR OUT_DIR CASE PARTS` runs MATPOWER 8.0 in Octave on every
 branch outage (`tools/matpower_n1.m`); `python tools/validate_n1.py OUT_DIR MATPOWER_DIR/data
 --write --store` compares Kron and writes docs/VALIDATION_N1.md. Octave: `apt-get install
 octave`; MATPOWER: matpower8.0.zip from its GitHub releases. Neither is kept in the repo.
 
-Found so far:
-- Verdicts match MATPOWER on every outage checked (cases up to 2,383 buses): the same outages
-  solved, the same buses cut off, the same outages without a solution (1 on case57, 19 on
-  case300, 2 on case1354pegase, 2 on case2383wp). So Kron's unanswered outages are real.
+Found:
+- Verdicts match MATPOWER on all 26,349 outages of twelve cases (9 to 9,241 buses): the same
+  outages solved, the same buses cut off, the same outages without a solution (1 on case57, 19
+  on case300, 2 on case1354pegase, 2 on case2383wp, 10 on case9241pegase). So Kron's unanswered
+  outages are real.
 - Outages that leave only the slack bus (1 each on case9, case39, case300): Kron reports every
   other bus cut off; MATPOWER cannot run a one-bus case. Counted separately, not a difference.
-- Voltages: within 1.3e-7 pu at Kron's default tolerance (n1.TOL = 1e-8 pu power mismatch),
-  within 7e-10 pu at 1e-10. The 1e-8 voltage target needs the tighter tolerance. Not changed
-  yet: measure what 1e-10 costs in time on the large cases, then recommend to the owner.
+- Voltages: within 1.3e-7 pu at Kron's default tolerance (n1.TOL = 1e-8 pu power mismatch; the
+  worst is case57, every case above 300 buses is within 8.1e-9), within 7e-10 pu at 1e-10. The
+  tighter tolerance costs about 4 % in time (measured on 118, 1,354 and 2,869 buses).
+  Recommended to the owner: make 1e-10 the default. Waiting for the owner's answer; n1.TOL is
+  still 1e-8.
 - case2383wp, branch row 2492: MATPOWER started from the voltages stored in the case file lands
   on a second, low-voltage solution (min V 0.38 pu); started from the solved base case or from
   a flat start it gives Kron's answer (min V 0.89 pu). The case file's stored voltages are up to
@@ -90,15 +93,22 @@ Found so far:
 - Octave's memory grows with every load flow (one run reached 3.5 GB and was killed), so the
   runner splits a case into parts of about 150 outages, each a fresh Octave run.
 - MATPOWER takes about 0.2 s per outage at 1,354 buses and 1.3 s at 9,241, so the 9,241-bus
-  reference needs about 1.5 hours on 4 cores (120 parts, run in two halves).
+  reference needs about an hour on 4 cores (120 parts).
+- A container restart stops background runs but keeps the scratch folder; the runner takes
+  PART_LIST="97 98 ..." to redo only the parts that did not finish.
 
-Still to do in this step:
-- Finish the reference for case2869pegase and case9241pegase, run validate_n1.py on all twelve
-  cases with --write --store, commit docs/VALIDATION_N1.md and the refreshed stored reference.
-- Time Kron's N-1 at TOL 1e-10 against 1e-8 and recommend a default.
-- Add back a direct test that a generator switches from PV to PQ at its reactive limit.
+Left for later:
 - N-1 with generator Q limits on is not validated against MATPOWER yet.
-- Put the results in the README; update docs/VALIDATION.md's note about cases above 118 buses.
+- Generator outages are not in the engine yet (plan step 5).
+
+## Next: step 4, the C++ engine
+
+Start with a written design (docs/DESIGN.md) before any code, agreed with the owner: data
+layout, the sparse solver library (KLU is the candidate), how the factorisation is reused
+between outages, the command-line program, the build, and how each piece is tested against the
+Python engine and the stored MATPOWER answers. The owner wants this design done with the
+strongest model available; other sessions then implement against it. Write the study guide for
+steps 1 to 3 (power-system side and software side) alongside.
 
 ## Open items
 
