@@ -28,7 +28,10 @@ target_include_directories(kronlib PUBLIC cpp/include)
 target_link_libraries(kronlib PUBLIC ${KLU_TARGET} Threads::Threads)
 target_compile_definitions(kronlib PUBLIC KRON_VERSION="${PROJECT_VERSION}")
 if(NOT MSVC)
-  target_compile_options(kronlib PRIVATE -Wall -Wextra)
+  # -fcx-limited-range: plain complex multiplication and division, without the C99 checks
+  # for infinities that make every product a library call. The engine tests for non-finite
+  # mismatches itself.
+  target_compile_options(kronlib PRIVATE -Wall -Wextra -fcx-limited-range)
 endif()
 
 add_executable(kron cpp/app/kron.cpp)

@@ -17,6 +17,18 @@ const double kPi = 3.14159265358979323846;
 const double kNaN = std::numeric_limits<double>::quiet_NaN();
 const double kChord = 1e-3;   // below this mismatch, and falling tenfold a step, factors are reused
 
+// e^{jx}. The angles change by little from one Newton step to the next, so the phasors are
+// turned by the change (a short series below 0.03 rad, exact to round-off) instead of being
+// recomputed with a sine and a cosine each.
+inline cplx turn(double x) {
+  if (std::fabs(x) < 0.03) {
+    double x2 = x * x;
+    return cplx(1.0 - x2 * (0.5 - x2 * (1.0 / 24 - x2 / 720)),
+                x * (1.0 - x2 * (1.0 / 6 - x2 * (1.0 / 120 - x2 / 5040))));
+  }
+  return cplx(std::cos(x), std::sin(x));
+}
+
 double seconds_since(std::chrono::steady_clock::time_point t0) {
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
@@ -31,13 +43,13 @@ const char* status_name(Status s) {
 struct Work {
   Factor base, cur, fresh;        // base-case factors; refactored in place; factored with pivoting
   std::vector<cplx> Yd, Vc, E, I;
-  std::vector<double> V, th, f, y, Jx, Z, D, G, K, cvec;
+  std::vector<double> V, f, y, Jx, Z, D, G, K, cvec;   // E: e^{j angle} per bus; V: |V|
   std::vector<char> fixed, mark;  // per slot / per bus
   std::vector<int> fixed_slots, loc, M, buses;
   int m = 0;
 
   Work(const Symbolic& s, int n, int N, size_t nnzY, size_t nnzJ, int low_rank)
-      : base(s), cur(s), fresh(s), Yd(nnzY), Vc(n), E(n), I(n), V(n), th(n), f(N), y(N),
+      : base(s), cur(s), fresh(s), Yd(nnzY), Vc(n), E(n), I(n), V(n), f(N), y(N),
         Jx(nnzJ), Z(static_cast<size_t>(low_rank) * N), fixed(N, 0), mark(n, 0), loc(N, -1) {}
 };
 
@@ -49,7 +61,8 @@ struct Engine::Impl {
   CutSets cuts;
   std::unique_ptr<Symbolic> sym;
   std::vector<cplx> S0;
-  std::vector<double> V0, th0, Vb, thb, J0x;
+  std::vector<double> V0, Vb, J0x;
+  std::vector<cplx> E0, Eb;        // e^{j angle} per bus at a flat start and in the base case
   std::vector<int> on_rows;
   LoadFlow base;
 
@@ -57,18 +70,16 @@ struct Engine::Impl {
 
   std::unique_ptr<Work> make_work(bool with_base) const {
     auto w = std::make_unique<Work>(*sym, c.n_bus, P.N, Y.val.size(), P.Ai.size(), opt.low_rank);
+    std::copy(Y.val.begin(), Y.val.end(), w->Yd.begin());
     if (with_base && (!w->base.factor(J0x.data()) || !w->cur.factor(J0x.data())))
       throw std::runtime_error("The base-case Jacobian is singular.");
     return w;
   }
 
-  // Power mismatch on the free slots at (w.V, w.th): fills Vc, E, I and f; returns max |f|.
+  // Power mismatch on the free slots at (w.V, w.E): fills Vc, I and f; returns max |f|.
   double mismatch(Work& w) const {
     const int n = c.n_bus;
-    for (int i = 0; i < n; ++i) {
-      w.E[i] = cplx(std::cos(w.th[i]), std::sin(w.th[i]));
-      w.Vc[i] = w.V[i] * w.E[i];
-    }
+    for (int i = 0; i < n; ++i) w.Vc[i] = w.V[i] * w.E[i];
     double err = 0.0;
     for (int i = 0; i < n; ++i) {
       cplx cur(0.0, 0.0);
@@ -124,7 +135,7 @@ struct Engine::Impl {
   }
 
   void update(Work& w, const double* dx) const {
-    for (int a = 0; a < P.na; ++a) w.th[P.ang[a]] -= dx[a];
+    for (int a = 0; a < P.na; ++a) w.E[P.ang[a]] *= turn(-dx[a]);
     for (int q = P.na; q < P.N; ++q) w.V[P.mag[q - P.na]] -= dx[q];
   }
 
@@ -214,6 +225,24 @@ struct Engine::Impl {
     return ok;
   }
 
+  // w.y -= sum over a of w.cvec[a] * (column a of Z), in one pass over the vectors.
+  void axpy_columns(Work& w, int m) const {
+    const size_t N = P.N;
+    const double* z = w.Z.data();
+    double* y = w.y.data();
+    int a = 0;
+    for (; a + 4 <= m; a += 4) {
+      const double c0 = w.cvec[a], c1 = w.cvec[a + 1], c2 = w.cvec[a + 2], c3 = w.cvec[a + 3];
+      const double *z0 = z + a * N, *z1 = z0 + N, *z2 = z1 + N, *z3 = z2 + N;
+      for (size_t q = 0; q < N; ++q) y[q] -= c0 * z0[q] + c1 * z1[q] + c2 * z2[q] + c3 * z3[q];
+    }
+    for (; a < m; ++a) {
+      const double ca = w.cvec[a];
+      const double* za = z + a * N;
+      for (size_t q = 0; q < N; ++q) y[q] -= ca * za[q];
+    }
+  }
+
   // From the base-case solution: steps with the base factors and the low-rank correction
   // while they converge well, then Newton-Raphson with new factors.
   bool warm(Work& w, int k, Outage& out) const {
@@ -222,7 +251,6 @@ struct Engine::Impl {
     if (!std::isfinite(err)) return false;
     if (opt.base_steps > 0 && low_rank(w, k)) {
       const int m = w.m;
-      const size_t N = P.N;
       const double err0 = err;
       double last = std::numeric_limits<double>::infinity();
       w.cvec.resize(m);
@@ -233,19 +261,23 @@ struct Engine::Impl {
           if (!std::isfinite(err) || (it >= 2 && err > 0.5 * last)) break;
         }
         last = err;
-        std::copy(w.f.begin(), w.f.end(), w.y.begin());
-        w.base.solve(w.y.data());
+        // y = J0^-1 f. At the base-case solution the mismatch is zero except at the slots M
+        // (only the ends of the branch lost a flow), so the first y is a combination of the
+        // columns of Z and needs no solve.
+        if (it == 0) {
+          std::fill(w.y.begin(), w.y.end(), 0.0);
+          for (int a = 0; a < m; ++a) w.cvec[a] = -w.f[w.M[a]];
+          axpy_columns(w, m);
+        } else {
+          std::copy(w.f.begin(), w.f.end(), w.y.begin());
+          w.base.solve(w.y.data());
+        }
         for (int a = 0; a < m; ++a) {
           double s = 0.0;
           for (int b = 0; b < m; ++b) s += w.K[static_cast<size_t>(a) * m + b] * w.y[w.M[b]];
           w.cvec[a] = s;
         }
-        for (int a = 0; a < m; ++a) {
-          const double ca = w.cvec[a];
-          if (ca == 0.0) continue;
-          const double* z = w.Z.data() + a * N;
-          for (size_t q = 0; q < N; ++q) w.y[q] -= ca * z[q];
-        }
+        axpy_columns(w, m);
         update(w, w.y.data());
         ++out.steps;
       }
@@ -260,9 +292,9 @@ struct Engine::Impl {
   // cut off are held at zero.
   void start(Work& w, int k, bool from_base) const {
     w.V = from_base ? Vb : V0;
-    w.th = from_base ? thb : th0;
+    w.E = from_base ? Eb : E0;
     if (k >= 0)
-      for (const int* b = cuts.begin(k); b != cuts.end(k); ++b) w.V[*b] = 0.0, w.th[*b] = 0.0;
+      for (const int* b = cuts.begin(k); b != cuts.end(k); ++b) w.V[*b] = 0.0, w.E[*b] = 1.0;
   }
 
   // What a solved state means for the operator: voltages outside the limits, losses, overloads.
@@ -277,8 +309,10 @@ struct Engine::Impl {
       cplx sf = vf * std::conj(Y.y4[j][0] * vf + Y.y4[j][2] * vt);
       cplx st = vt * std::conj(Y.y4[j][1] * vt + Y.y4[j][3] * vf);
       loss += sf.real() + st.real();
-      if (c.rate[j] > 0 && std::max(std::abs(sf), std::abs(st)) * c.base_mva > c.rate[j] + 1e-9)
-        ++overloads;
+      if (c.rate[j] > 0) {
+        double lim = (c.rate[j] + 1e-9) / c.base_mva;
+        if (std::max(std::norm(sf), std::norm(st)) > lim * lim) ++overloads;
+      }
     }
     loss_mw = loss * c.base_mva;
     violations = 0;
@@ -295,7 +329,7 @@ struct Engine::Impl {
   Outage solve(Work& w, int k, double* vm) const {
     Outage out;
     out.branch = k;
-    std::copy(Y.val.begin(), Y.val.end(), w.Yd.begin());
+    // the outage: four entries of this thread's copy of Ybus, put back at the end
     if (Y.pos[k][0] >= 0)
       for (int q = 0; q < 4; ++q) w.Yd[Y.pos[k][q]] -= Y.y4[k][q];
     out.n_cut = cuts.size(k);
@@ -322,6 +356,8 @@ struct Engine::Impl {
     }
     for (int s : w.fixed_slots) w.fixed[s] = 0;
     w.fixed_slots.clear();
+    if (Y.pos[k][0] >= 0)
+      for (int q = 0; q < 4; ++q) w.Yd[Y.pos[k][q]] = Y.val[Y.pos[k][q]];
     return out;
   }
 };
@@ -338,20 +374,19 @@ Engine::Engine(const Case& c, const Options& opt) : p_(new Impl(c, opt)) {
   const int n = c.n_bus;
   d.S0.resize(n);
   d.V0.resize(n);
-  d.th0.resize(n);
+  d.E0.resize(n);
   for (int i = 0; i < n; ++i) {
     d.S0[i] = cplx(c.pg[i] - c.pd[i], c.qg[i] - c.qd[i]);
     d.V0[i] = c.type[i] == BusType::PQ ? 1.0 : c.vset[i];
-    d.th0[i] = c.type[i] == BusType::Slack ? c.va_deg[i] * kPi / 180.0 : 0.0;
+    d.E0[i] = c.type[i] == BusType::Slack ? std::polar(1.0, c.va_deg[i] * kPi / 180.0) : cplx(1.0, 0.0);
   }
   for (int k = 0; k < c.n_branch; ++k)
     if (c.on[k]) d.on_rows.push_back(k);
 
   // the base case, from a flat start
   auto w = d.make_work(false);
-  std::copy(d.Y.val.begin(), d.Y.val.end(), w->Yd.begin());
   w->V = d.V0;
-  w->th = d.th0;
+  w->E = d.E0;
   Outage count;
   d.base.ok = d.P.N == 0 ? true : d.newton(*w, d.opt.max_iter, true, &count);
   d.base.iterations = count.steps;
@@ -363,10 +398,10 @@ Engine::Engine(const Case& c, const Options& opt) : p_(new Impl(c, opt)) {
   d.J0x.resize(d.P.Ai.size());
   d.jacobian(*w, d.J0x.data());
   d.Vb = w->V;
-  d.thb = w->th;
+  d.Eb = w->E;
   d.base.vm = w->V;
   d.base.va_deg.resize(n);
-  for (int i = 0; i < n; ++i) d.base.va_deg[i] = w->th[i] * 180.0 / kPi;
+  for (int i = 0; i < n; ++i) d.base.va_deg[i] = std::arg(w->E[i]) * 180.0 / kPi;
   d.summarise(*w, -1, d.base.loss_mw, d.base.overloads, d.base.violations, d.base.min_v,
               d.base.min_v_bus);
 }

@@ -1,9 +1,10 @@
-// A thin interface over the sparse LU (KLU, from SuiteSparse).
+// The sparse LU: KLU (SuiteSparse) orders and factorises; the triangular solves are Kron's own.
 //
 // Symbolic: the fill-reducing ordering of one sparsity pattern, found once and shared
 //           (read-only) by every thread.
-// Factor:   numeric factors of one matrix on that pattern. Not shared between threads: KLU
-//           keeps its solve workspace inside the factors.
+// Factor:   numeric factors of one matrix on that pattern, P A Q = L U, kept as plain
+//           compressed columns. Solves skip the columns where the right-hand side is still
+//           zero, so a unit vector costs little on the way down. One Factor per thread.
 #pragma once
 #include <vector>
 
@@ -43,9 +44,13 @@ class Factor {
   long nnz_lu() const;
 
  private:
+  bool extract();
   const Symbolic& s_;
   void* common_;                         // klu_common
   void* num_ = nullptr;                  // klu_numeric
+  // L without its unit diagonal, U without its diagonal (dinv_ holds 1 / U_jj), both by columns
+  std::vector<int> Lp_, Li_, Up_, Ui_, P_, Q_;
+  std::vector<double> Lx_, Ux_, dinv_, x_;
 };
 
 // Solve the dense m x m system A X = B in place (B: m x nrhs, row-major), by Gaussian
