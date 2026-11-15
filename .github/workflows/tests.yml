@@ -5,14 +5,23 @@ on:
   pull_request:
 
 jobs:
-  python:
-    name: python tests
+  tests:
+    name: build the C++ engine, run every test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: KLU (SuiteSparse)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libsuitesparse-dev
+      - name: build
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j4
+      - name: C++ unit tests
+        run: ctest --test-dir build --output-on-failure
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
           cache: pip
       - run: pip install -r requirements.txt
-      - run: python -m pytest -q
+      - name: Python tests, and the C++ program against MATPOWER's stored answers
+        run: python -m pytest -q -rs
+        env:
+          KRON_BIN: build/kron

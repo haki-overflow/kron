@@ -1,0 +1,422 @@
+#include "kron/engine.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <thread>
+
+#include "kron/lu.hpp"
+
+namespace kron {
+namespace {
+
+const double kPi = 3.14159265358979323846;
+const double kNaN = std::numeric_limits<double>::quiet_NaN();
+const double kChord = 1e-3;   // below this mismatch, and falling tenfold a step, factors are reused
+
+double seconds_since(std::chrono::steady_clock::time_point t0) {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+}
+
+}  // namespace
+
+const char* status_name(Status s) {
+  return s == Status::Solved ? "OK" : s == Status::Islanded ? "ISLANDED" : "NO SOLUTION";
+}
+
+// Everything one thread needs to solve outages; nothing here is shared.
+struct Work {
+  Factor base, cur, fresh;        // base-case factors; refactored in place; factored with pivoting
+  std::vector<cplx> Yd, Vc, E, I;
+  std::vector<double> V, th, f, y, Jx, Z, D, G, K, cvec;
+  std::vector<char> fixed, mark;  // per slot / per bus
+  std::vector<int> fixed_slots, loc, M, buses;
+  int m = 0;
+
+  Work(const Symbolic& s, int n, int N, size_t nnzY, size_t nnzJ, int low_rank)
+      : base(s), cur(s), fresh(s), Yd(nnzY), Vc(n), E(n), I(n), V(n), th(n), f(N), y(N),
+        Jx(nnzJ), Z(static_cast<size_t>(low_rank) * N), fixed(N, 0), mark(n, 0), loc(N, -1) {}
+};
+
+struct Engine::Impl {
+  const Case& c;
+  Options opt;
+  Ybus Y;
+  JacPattern P;
+  CutSets cuts;
+  std::unique_ptr<Symbolic> sym;
+  std::vector<cplx> S0;
+  std::vector<double> V0, th0, Vb, thb, J0x;
+  std::vector<int> on_rows;
+  LoadFlow base;
+
+  Impl(const Case& cs, const Options& o) : c(cs), opt(o) {}
+
+  std::unique_ptr<Work> make_work(bool with_base) const {
+    auto w = std::make_unique<Work>(*sym, c.n_bus, P.N, Y.val.size(), P.Ai.size(), opt.low_rank);
+    if (with_base && (!w->base.factor(J0x.data()) || !w->cur.factor(J0x.data())))
+      throw std::runtime_error("The base-case Jacobian is singular.");
+    return w;
+  }
+
+  // Power mismatch on the free slots at (w.V, w.th): fills Vc, E, I and f; returns max |f|.
+  double mismatch(Work& w) const {
+    const int n = c.n_bus;
+    for (int i = 0; i < n; ++i) {
+      w.E[i] = cplx(std::cos(w.th[i]), std::sin(w.th[i]));
+      w.Vc[i] = w.V[i] * w.E[i];
+    }
+    double err = 0.0;
+    for (int i = 0; i < n; ++i) {
+      cplx cur(0.0, 0.0);
+      for (int e = Y.ptr[i]; e < Y.ptr[i + 1]; ++e) cur += w.Yd[e] * w.Vc[Y.idx[e]];
+      w.I[i] = cur;
+      cplx s = w.Vc[i] * std::conj(cur) - S0[i];
+      int a = P.pa[i], q = P.pm[i];
+      if (a >= 0) {
+        double v = w.fixed[a] ? 0.0 : s.real();
+        w.f[a] = v;
+        err = std::isfinite(v) ? std::max(err, std::fabs(v)) : std::numeric_limits<double>::infinity();
+      }
+      if (q >= 0) {
+        double v = w.fixed[q] ? 0.0 : s.imag();
+        w.f[q] = v;
+        err = std::isfinite(v) ? std::max(err, std::fabs(v)) : std::numeric_limits<double>::infinity();
+      }
+    }
+    return err;
+  }
+
+  // The four Jacobian contributions of Ybus entry e = (i, k) at the point in w.
+  //   dS_i/dθ_k   = -j Vc_i conj(Y_ik Vc_k)  + (i = k) j Vc_i conj(I_i)
+  //   dS_i/d|V|_k =  Vc_i conj(Y_ik E_k)     + (i = k) conj(I_i) E_i
+  inline void entry(const Work& w, int i, int e, cplx& dth, cplx& dv) const {
+    int k = Y.idx[e];
+    cplx vi = w.Vc[i];
+    dth = cplx(0.0, -1.0) * vi * std::conj(w.Yd[e] * w.Vc[k]);
+    dv = vi * std::conj(w.Yd[e] * w.E[k]);
+    if (k == i) {
+      dth += cplx(0.0, 1.0) * vi * std::conj(w.I[i]);
+      dv += std::conj(w.I[i]) * w.E[i];
+    }
+  }
+
+  // Jacobian values at the point of the last mismatch(); fixed slots get identity rows and columns.
+  void jacobian(Work& w, double* Ax) const {
+    for (int i = 0; i < c.n_bus; ++i)
+      for (int e = Y.ptr[i]; e < Y.ptr[i + 1]; ++e) {
+        cplx dth, dv;
+        entry(w, i, e, dth, dv);
+        const auto& m = P.map[e];
+        if (m[0] >= 0) Ax[m[0]] = dth.real();
+        if (m[1] >= 0) Ax[m[1]] = dv.real();
+        if (m[2] >= 0) Ax[m[2]] = dth.imag();
+        if (m[3] >= 0) Ax[m[3]] = dv.imag();
+      }
+    for (int s : w.fixed_slots) {
+      for (int p = P.Ap[s]; p < P.Ap[s + 1]; ++p) Ax[p] = 0.0;
+      for (int q = P.rptr[s]; q < P.rptr[s + 1]; ++q) Ax[P.rpos[q]] = 0.0;
+      Ax[P.diag[s]] = 1.0;
+    }
+  }
+
+  void update(Work& w, const double* dx) const {
+    for (int a = 0; a < P.na; ++a) w.th[P.ang[a]] -= dx[a];
+    for (int q = P.na; q < P.N; ++q) w.V[P.mag[q - P.na]] -= dx[q];
+  }
+
+  // Newton-Raphson with new factors. pivot: factorise with pivoting at every step (a flat
+  // start); otherwise refactor in the base case's pivot order and, once the mismatch is small
+  // and falling fast, reuse the last factors.
+  bool newton(Work& w, int max_it, bool pivot, Outage* out) const {
+    Factor* lu = nullptr;
+    double last = std::numeric_limits<double>::infinity();
+    for (int it = 0; it < max_it; ++it) {
+      double err = mismatch(w);
+      if (err < opt.tol) return true;
+      if (!std::isfinite(err)) return false;
+      if (!(lu && !pivot && err < std::min(kChord, 0.1 * last))) {
+        jacobian(w, w.Jx.data());
+        if (out) ++out->factorizations;
+        if (!pivot && w.cur.refactor(w.Jx.data())) {
+          lu = &w.cur;
+        } else {
+          if (!w.fresh.factor(w.Jx.data())) return false;
+          lu = &w.fresh;
+        }
+      }
+      last = err;
+      std::copy(w.f.begin(), w.f.end(), w.y.begin());
+      lu->solve(w.y.data());
+      update(w, w.y.data());
+      if (out) ++out->steps;
+    }
+    return false;
+  }
+
+  // The outage of branch k changes the base Jacobian J0 only in the rows and columns of a
+  // few slots M (the branch's ends and the buses cut off): J = J0 + P D P^T with P the columns
+  // M of the identity. Then J^-1 f = y - Z K y_M with y = J0^-1 f, Z = J0^-1 P and
+  // K = (I + D Z_M)^-1 D (Woodbury). Sets up M, Z and K at the point of the last mismatch();
+  // false when too many slots change or the small system is singular.
+  bool low_rank(Work& w, int k) const {
+    w.buses.clear();
+    auto add = [&](int b) {
+      if (!w.mark[b]) w.mark[b] = 1, w.buses.push_back(b);
+    };
+    add(c.from[k]);
+    add(c.to[k]);
+    for (const int* b = cuts.begin(k); b != cuts.end(k); ++b) add(*b);
+    w.M.clear();
+    for (int b : w.buses) {
+      if (P.pa[b] >= 0) w.loc[P.pa[b]] = static_cast<int>(w.M.size()), w.M.push_back(P.pa[b]);
+      if (P.pm[b] >= 0) w.loc[P.pm[b]] = static_cast<int>(w.M.size()), w.M.push_back(P.pm[b]);
+    }
+    const int m = w.m = static_cast<int>(w.M.size());
+    bool ok = m <= opt.low_rank;
+    if (ok && m > 0) {
+      w.D.assign(static_cast<size_t>(m) * m, 0.0);
+      for (int i : w.buses)
+        for (int e = Y.ptr[i]; e < Y.ptr[i + 1]; ++e) {
+          int kk = Y.idx[e];
+          if (!w.mark[kk]) continue;
+          cplx dth, dv;
+          entry(w, i, e, dth, dv);
+          const double val[4] = {dth.real(), dv.real(), dth.imag(), dv.imag()};
+          const int rows[4] = {P.pa[i], P.pa[i], P.pm[i], P.pm[i]};
+          const int cols[4] = {P.pa[kk], P.pm[kk], P.pa[kk], P.pm[kk]};
+          for (int b = 0; b < 4; ++b) {
+            int r = rows[b], cc = cols[b];
+            if (r < 0 || cc < 0) continue;
+            double v = (w.fixed[r] || w.fixed[cc]) ? (r == cc ? 1.0 : 0.0) : val[b];
+            w.D[static_cast<size_t>(w.loc[r]) * m + w.loc[cc]] = v - J0x[P.map[e][b]];
+          }
+        }
+      const size_t N = P.N;
+      std::fill(w.Z.begin(), w.Z.begin() + m * N, 0.0);
+      for (int j = 0; j < m; ++j) w.Z[j * N + w.M[j]] = 1.0;
+      w.base.solve(w.Z.data(), m);
+      w.G.assign(static_cast<size_t>(m) * m, 0.0);
+      for (int a = 0; a < m; ++a)
+        for (int b = 0; b < m; ++b) {
+          double s = a == b ? 1.0 : 0.0;
+          for (int q = 0; q < m; ++q) s += w.D[static_cast<size_t>(a) * m + q] * w.Z[b * N + w.M[q]];
+          w.G[static_cast<size_t>(a) * m + b] = s;
+        }
+      w.K = w.D;
+      ok = dense_solve(m, w.G, w.K, m);
+    }
+    for (int b : w.buses) w.mark[b] = 0;
+    for (int s : w.M) w.loc[s] = -1;
+    return ok;
+  }
+
+  // From the base-case solution: steps with the base factors and the low-rank correction
+  // while they converge well, then Newton-Raphson with new factors.
+  bool warm(Work& w, int k, Outage& out) const {
+    double err = mismatch(w);
+    if (err < opt.tol) return true;
+    if (!std::isfinite(err)) return false;
+    if (opt.base_steps > 0 && low_rank(w, k)) {
+      const int m = w.m;
+      const size_t N = P.N;
+      const double err0 = err;
+      double last = std::numeric_limits<double>::infinity();
+      w.cvec.resize(m);
+      for (int it = 0; it < opt.base_steps; ++it) {
+        if (it > 0) {
+          err = mismatch(w);
+          if (err < opt.tol) return true;
+          if (!std::isfinite(err) || (it >= 2 && err > 0.5 * last)) break;
+        }
+        last = err;
+        std::copy(w.f.begin(), w.f.end(), w.y.begin());
+        w.base.solve(w.y.data());
+        for (int a = 0; a < m; ++a) {
+          double s = 0.0;
+          for (int b = 0; b < m; ++b) s += w.K[static_cast<size_t>(a) * m + b] * w.y[w.M[b]];
+          w.cvec[a] = s;
+        }
+        for (int a = 0; a < m; ++a) {
+          const double ca = w.cvec[a];
+          if (ca == 0.0) continue;
+          const double* z = w.Z.data() + a * N;
+          for (size_t q = 0; q < N; ++q) w.y[q] -= ca * z[q];
+        }
+        update(w, w.y.data());
+        ++out.steps;
+      }
+      err = mismatch(w);
+      if (err < opt.tol) return true;
+      if (!(err < err0)) start(w, k, true);          // no progress: back to the base case
+    }
+    return newton(w, opt.warm_iter, false, &out);
+  }
+
+  // The starting point of an outage: the base-case solution (warm) or a flat start; buses
+  // cut off are held at zero.
+  void start(Work& w, int k, bool from_base) const {
+    w.V = from_base ? Vb : V0;
+    w.th = from_base ? thb : th0;
+    if (k >= 0)
+      for (const int* b = cuts.begin(k); b != cuts.end(k); ++b) w.V[*b] = 0.0, w.th[*b] = 0.0;
+  }
+
+  // What a solved state means for the operator: voltages outside the limits, losses, overloads.
+  // skip: a branch row left out of the flows (the one that is out), or -1.
+  void summarise(const Work& w, int skip, double& loss_mw, int& overloads, int& violations,
+                 double& min_v, int& min_bus) const {
+    double loss = 0.0;
+    overloads = 0;
+    for (int j = 0; j < c.n_branch; ++j) {
+      if (!c.on[j] || j == skip || Y.pos[j][0] < 0) continue;
+      cplx vf = w.Vc[c.from[j]], vt = w.Vc[c.to[j]];
+      cplx sf = vf * std::conj(Y.y4[j][0] * vf + Y.y4[j][2] * vt);
+      cplx st = vt * std::conj(Y.y4[j][1] * vt + Y.y4[j][3] * vf);
+      loss += sf.real() + st.real();
+      if (c.rate[j] > 0 && std::max(std::abs(sf), std::abs(st)) * c.base_mva > c.rate[j] + 1e-9)
+        ++overloads;
+    }
+    loss_mw = loss * c.base_mva;
+    violations = 0;
+    min_v = std::numeric_limits<double>::infinity();
+    min_bus = -1;
+    for (int i = 0; i < c.n_bus; ++i) {
+      int a = P.pa[i];
+      if (a >= 0 && w.fixed[a]) continue;            // cut off
+      if (w.V[i] < opt.vmin || w.V[i] > opt.vmax) ++violations;
+      if (w.V[i] < min_v) min_v = w.V[i], min_bus = i;
+    }
+  }
+
+  Outage solve(Work& w, int k, double* vm) const {
+    Outage out;
+    out.branch = k;
+    std::copy(Y.val.begin(), Y.val.end(), w.Yd.begin());
+    if (Y.pos[k][0] >= 0)
+      for (int q = 0; q < 4; ++q) w.Yd[Y.pos[k][q]] -= Y.y4[k][q];
+    out.n_cut = cuts.size(k);
+    for (const int* b = cuts.begin(k); b != cuts.end(k); ++b) {
+      out.lost_load_mw += c.pd[*b] * c.base_mva;
+      for (int s : {P.pa[*b], P.pm[*b]})
+        if (s >= 0) w.fixed[s] = 1, w.fixed_slots.push_back(s);
+    }
+    start(w, k, true);
+    bool ok = warm(w, k, out);
+    if (!ok) {
+      out.flat_start = true;
+      start(w, k, false);
+      ok = newton(w, opt.max_iter, true, &out);
+    }
+    if (ok) {
+      out.status = out.n_cut ? Status::Islanded : Status::Solved;
+      summarise(w, k, out.loss_mw, out.overloads, out.violations, out.min_v, out.min_v_bus);
+    }
+    if (vm) {
+      for (int i = 0; i < c.n_bus; ++i) vm[i] = ok ? w.V[i] : kNaN;
+      if (ok)
+        for (const int* b = cuts.begin(k); b != cuts.end(k); ++b) vm[*b] = kNaN;
+    }
+    for (int s : w.fixed_slots) w.fixed[s] = 0;
+    w.fixed_slots.clear();
+    return out;
+  }
+};
+
+Engine::Engine(const Case& c, const Options& opt) : p_(new Impl(c, opt)) {
+  check(c);
+  Impl& d = *p_;
+  d.opt.threads = std::max(1, d.opt.threads);
+  d.opt.low_rank = std::max(0, d.opt.low_rank);
+  d.Y = build_ybus(c);
+  d.P = build_jacobian_pattern(c, d.Y);
+  d.cuts = find_cut_sets(c);
+  d.sym = std::make_unique<Symbolic>(d.P.N, d.P.Ap, d.P.Ai);
+  const int n = c.n_bus;
+  d.S0.resize(n);
+  d.V0.resize(n);
+  d.th0.resize(n);
+  for (int i = 0; i < n; ++i) {
+    d.S0[i] = cplx(c.pg[i] - c.pd[i], c.qg[i] - c.qd[i]);
+    d.V0[i] = c.type[i] == BusType::PQ ? 1.0 : c.vset[i];
+    d.th0[i] = c.type[i] == BusType::Slack ? c.va_deg[i] * kPi / 180.0 : 0.0;
+  }
+  for (int k = 0; k < c.n_branch; ++k)
+    if (c.on[k]) d.on_rows.push_back(k);
+
+  // the base case, from a flat start
+  auto w = d.make_work(false);
+  std::copy(d.Y.val.begin(), d.Y.val.end(), w->Yd.begin());
+  w->V = d.V0;
+  w->th = d.th0;
+  Outage count;
+  d.base.ok = d.P.N == 0 ? true : d.newton(*w, d.opt.max_iter, true, &count);
+  d.base.iterations = count.steps;
+  if (!d.base.ok)
+    throw std::runtime_error("The base case has no load-flow solution (Newton-Raphson from a "
+                             "flat start did not converge), so there is nothing to compare "
+                             "the outages with.");
+  d.mismatch(*w);
+  d.J0x.resize(d.P.Ai.size());
+  d.jacobian(*w, d.J0x.data());
+  d.Vb = w->V;
+  d.thb = w->th;
+  d.base.vm = w->V;
+  d.base.va_deg.resize(n);
+  for (int i = 0; i < n; ++i) d.base.va_deg[i] = w->th[i] * 180.0 / kPi;
+  d.summarise(*w, -1, d.base.loss_mw, d.base.overloads, d.base.violations, d.base.min_v,
+              d.base.min_v_bus);
+}
+
+Engine::~Engine() = default;
+
+const LoadFlow& Engine::base() const { return p_->base; }
+const CutSets& Engine::cut_sets() const { return p_->cuts; }
+int Engine::unknowns() const { return p_->P.N; }
+
+Outage Engine::outage(int k, std::vector<double>* vm) const {
+  const Impl& d = *p_;
+  if (k < 0 || k >= d.c.n_branch || !d.c.on[k])
+    throw std::runtime_error("That branch is not in service.");
+  auto w = d.make_work(true);
+  if (vm) vm->resize(d.c.n_bus);
+  return d.solve(*w, k, vm ? vm->data() : nullptr);
+}
+
+N1Result Engine::run() const {
+  const Impl& d = *p_;
+  N1Result res;
+  const int total = static_cast<int>(d.on_rows.size());
+  const size_t n = d.c.n_bus;
+  res.outages.resize(total);
+  if (d.opt.keep_voltages) res.vm.resize(static_cast<size_t>(total) * n);
+  const int threads = std::min(d.opt.threads, std::max(1, total));
+  auto t0 = std::chrono::steady_clock::now();
+  std::vector<std::unique_ptr<Work>> works(threads);
+  for (auto& w : works) w = d.make_work(true);
+  res.setup_seconds = seconds_since(t0);
+
+  t0 = std::chrono::steady_clock::now();
+  std::atomic<int> next(0);
+  const int chunk = 8;
+  auto job = [&](int t) {
+    Work& w = *works[t];
+    for (;;) {
+      int a = next.fetch_add(chunk);
+      if (a >= total) break;
+      for (int q = a; q < std::min(total, a + chunk); ++q)
+        res.outages[q] = d.solve(w, d.on_rows[q], d.opt.keep_voltages ? res.vm.data() + q * n : nullptr);
+    }
+  };
+  std::vector<std::thread> pool;
+  for (int t = 1; t < threads; ++t) pool.emplace_back(job, t);
+  job(0);
+  for (auto& th : pool) th.join();
+  res.run_seconds = seconds_since(t0);
+  return res;
+}
+
+}  // namespace kron

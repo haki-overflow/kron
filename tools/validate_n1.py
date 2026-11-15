@@ -7,12 +7,16 @@ the same outages with Kron on the same `.m` file and compares:
   voltage   the largest difference in |V| over the buses still supplied
 
     python tools/validate_n1.py REFERENCE_DIR MATPOWER_DATA_DIR [case ...]
-        --write   write docs/VALIDATION_N1.md
+        --write   write docs/VALIDATION_N1.md (docs/VALIDATION_CPP.md with --engine)
+        --engine KRON   check the C++ program (the path of the built `kron`) instead of
+                  the Python engine
         --store   keep the reference of the small cases in tests/data/n1_matpower/
                   (what tests/test_n1_matpower.py checks on every push)
 """
 import argparse
+import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -115,12 +119,76 @@ def _compare(b, l, grid, name, ks, ok_ref, vm_ref):
     return r
 
 
+def compare_cpp(kron, mfile, name, ref, threads=None):
+    """compare() for the C++ program: it writes its answers in the layout of the
+    reference (kron n1 --voltages), so the two tables are compared row by row."""
+    ks, ok_ref, vm_ref = ref
+    with tempfile.TemporaryDirectory() as tmp:
+        cmd = [str(kron), "n1", str(mfile), "--voltages", tmp, "--top", "0"]
+        t0 = time.perf_counter()
+        out = subprocess.run(cmd + (["--threads", str(threads)] if threads else []),
+                             capture_output=True, text=True)
+        seconds = time.perf_counter() - t0
+        if out.returncode:
+            raise RuntimeError(f"{name}: kron failed: {out.stderr.strip()}")
+        mine = reference(tmp, name)
+    kc, ok_c, vm_c = mine
+    if not np.array_equal(kc, ks) or vm_c.shape != vm_ref.shape:
+        raise ValueError(f"{name}: kron and the reference do not list the same outages")
+    r = dict(case=name, buses=vm_ref.shape[1], outages=int((ks > 0).sum()), split=0, both=0,
+             worst=0.0, worst_k=0, kron_only=[], matpower_only=[], neither=[], other_cut=[],
+             slack_only=0, base=np.nan, seconds=seconds)
+    for k, a, va, b, vb in zip(ks, ok_ref, vm_ref, ok_c, vm_c):
+        if k == 0:
+            r["base"] = float(np.abs(va - vb).max()) if a and b else np.nan
+            continue
+        if b and not a and np.isfinite(vb).sum() == 1:
+            r["slack_only"] += 1
+            continue
+        if not (a and b):
+            r["kron_only" if b else "matpower_only" if a else "neither"].append(int(k))
+            continue
+        dark = np.isnan(vb)
+        r["split"] += bool(dark.any())
+        if not np.array_equal(dark, np.isnan(va)):
+            r["other_cut"].append(int(k))
+            continue
+        r["both"] += 1
+        d = float(np.abs(va - vb)[~dark].max())
+        if d > r["worst"]:
+            r["worst"], r["worst_k"] = d, int(k)
+    r["tight"] = r["worst"]
+    return r
+
+
 def e(x):
     return "-" if not np.isfinite(x) else f"{x:.1e}"
 
 
 def some(ks):
     return "-" if not ks else f"{len(ks)} (rows {', '.join(map(str, ks[:6]))}{', ...' if len(ks) > 6 else ''})"
+
+
+def report_cpp(rows):
+    out = ["# Validation: the C++ engine against MATPOWER, outage by outage", "",
+           "Made by `python tools/validate_n1.py REFERENCE_DIR MATPOWER_DATA_DIR --engine build/kron",
+           "--write`. The reference is the one of [VALIDATION_N1.md](VALIDATION_N1.md): MATPOWER 8.0",
+           "in GNU Octave on its own case files, every branch taken out in turn. The C++ program",
+           "(`kron n1`) solves the same outages on the same files, to a power mismatch of 1e-10 pu.", "",
+           "| Case | Buses | Outages | Split the grid | Solved by both | Largest \\|V\\| difference (pu) | Base case (pu) |",
+           "|---|---:|---:|---:|---:|---:|---:|"]
+    for r in rows:
+        out.append(f"| {r['case']} | {r['buses']:,} | {r['outages']:,} | {r['split']:,} | "
+                   f"{r['both']:,} | {e(r['worst'])} | {e(r['base'])} |")
+    out += ["", "Where the two did not both give an answer, or cut off different buses:", "",
+            "| Case | Only the slack bus left | Only Kron solved | Only MATPOWER solved | Neither solved | Different buses cut off |",
+            "|---|---:|---|---|---|---|"]
+    for r in rows:
+        out.append(f"| {r['case']} | {r['slack_only'] or '-'} | {some(r['kron_only'])} | "
+                   f"{some(r['matpower_only'])} | {some(r['neither'])} | {some(r['other_cut'])} |")
+    out += ["", "Rows are branch rows of the case file, counted from 1. \"Only the slack bus left\": the",
+            "outage cuts every other bus off, so there is nothing to solve.", ""]
+    return "\n".join(out)
 
 
 def report(rows):
@@ -165,6 +233,7 @@ def main():
     ap.add_argument("cases", nargs="*")
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--store", action="store_true")
+    ap.add_argument("--engine")
     a = ap.parse_args()
     rows = []
     for name in a.cases or CASES:
@@ -172,21 +241,24 @@ def main():
         if ref is None:
             print(f"{name}: no reference in {a.reference}, skipped", file=sys.stderr)
             continue
-        text = (Path(a.data) / f"{name}.m").read_text()
-        r = compare(text, name, ref)
-        r["tight"] = compare(text, name, ref, 1e-10)["worst"]
+        if a.engine:
+            r = compare_cpp(a.engine, Path(a.data) / f"{name}.m", name, ref)
+        else:
+            text = (Path(a.data) / f"{name}.m").read_text()
+            r = compare(text, name, ref, 1e-8)
+            r["tight"] = compare(text, name, ref, 1e-10)["worst"]
         rows.append(r)
         print(f"{name:16s} {r['outages']:6d} outages  both {r['both']:6d}  worst {e(r['worst'])} "
               f"(row {r['worst_k']}), tight {e(r['tight'])}  slack only {r['slack_only']}  only Kron {len(r['kron_only'])}  only MATPOWER "
               f"{len(r['matpower_only'])}  neither {len(r['neither'])}  other cut "
               f"{len(r['other_cut'])}  [{r['seconds']:.0f} s]", file=sys.stderr, flush=True)
-        if a.store and r["buses"] <= SMALL:
+        if a.store and not a.engine and r["buses"] <= SMALL:
             STORE.mkdir(parents=True, exist_ok=True)
             np.savez_compressed(STORE / f"{name}.npz", k=ref[0], success=ref[1], vm=ref[2])
-    text = report(rows)
+    text = report_cpp(rows) if a.engine else report(rows)
     print(text)
     if a.write:
-        (ROOT / "docs" / "VALIDATION_N1.md").write_text(text)
+        (ROOT / "docs" / ("VALIDATION_CPP.md" if a.engine else "VALIDATION_N1.md")).write_text(text)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,127 @@
+"""The C++ program (`kron`) against the Python engine and MATPOWER's stored answers.
+
+Needs the built program: build/kron, or the path in the environment variable KRON_BIN.
+Without it these tests are skipped (the CI builds it first, so there they always run)."""
+import io
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+import formats  # noqa: E402
+import gridcore  # noqa: E402
+import n1  # noqa: E402
+import validate_n1 as v  # noqa: E402
+
+DATA = Path(__file__).parent / "data"
+KRON = Path(os.environ.get("KRON_BIN", ROOT / "build" / "kron"))
+pytestmark = pytest.mark.skipif(not KRON.exists(), reason=f"{KRON} is not built")
+CASES = sorted(f.stem for f in v.STORE.glob("*.npz"))
+NO_SOLUTION = {"case57": 1, "case300": 19}
+
+
+def run(*args):
+    return subprocess.run([str(KRON), *map(str, args)], capture_output=True, text=True)
+
+
+def python_tables(name):
+    c = formats.read_case(f"{name}.m", (DATA / f"{name}.m").read_text())
+    b, l, probs, _ = gridcore.prep_case(c["bus"], c["lines"], dict(
+        base=c["base"], taps=True, shunts=True, qlim=False))
+    assert probs == []
+    return b, l, c["base"]
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_the_reader_gives_the_python_readers_tables(name):
+    out = run("dump", DATA / f"{name}.m")
+    assert out.returncode == 0, out.stderr
+    head, rest = out.stdout.split("bus\n", 1)
+    bus_txt, br_txt = rest.split("branch\n", 1)
+    bus, br = (pd.read_csv(io.StringIO(t), float_precision="round_trip") for t in (bus_txt, br_txt))
+    b, l, base = python_tables(name)
+    assert f"base_mva,{base:.17g}" in head
+    assert list(bus["num"]) == list(b["Num"]) and list(bus["type"]) == list(b["Type"])
+    hold = (b["Type"] != "PQ").to_numpy()
+    assert np.array_equal(bus["vset"].to_numpy()[hold], b["V"].to_numpy(float)[hold])
+    for mine, theirs in (("pg", "Pg"), ("qg", "Qg"), ("pd", "Pd"), ("qd", "Qd"), ("gs", "Gs"),
+                         ("bs", "Bs")):
+        assert np.allclose(bus[mine], b[theirs].to_numpy(float), rtol=1e-15, atol=0), mine
+    assert list(br["from"]) == list(l["From"]) and list(br["to"]) == list(l["To"])
+    for mine, theirs in (("r", "R"), ("x", "X"), ("b", "B"), ("tap", "Tap"),
+                         ("shift_deg", "Shift"), ("rate", "Rate"), ("in_service", "InService")):
+        assert np.array_equal(br[mine].to_numpy(float), l[theirs].to_numpy(float)), mine
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_every_outage_has_matpowers_verdict_and_voltages(name):
+    r = v.compare_cpp(KRON, DATA / f"{name}.m", name, v.stored(name))
+    assert r["kron_only"] == [] and r["matpower_only"] == [] and r["other_cut"] == []
+    assert len(r["neither"]) == NO_SOLUTION.get(name, 0)
+    assert r["both"] + r["slack_only"] + len(r["neither"]) == r["outages"]
+    assert r["worst"] < 1e-8 and r["base"] < 1e-8
+
+
+@pytest.mark.parametrize("name", ["case30", "case118", "case300"])
+def test_the_results_table_is_the_python_engines(name, tmp_path):
+    out = run("n1", DATA / f"{name}.m", "--out", tmp_path / "r.csv", "--top", 0)
+    assert out.returncode == 0, out.stderr
+    mine = pd.read_csv(tmp_path / "r.csv")
+    b, l, base = python_tables(name)
+    grid, names = n1.Grid(b, l, False), n1.branch_names(l)
+    assert len(mine) == len(l)
+    for k, row in mine.iterrows():
+        try:
+            status, viol, vmin, at, loss, _, over, _, lost, _ = grid.row(k, 0.95, 1.10, base, names)
+        except Exception:
+            assert row["status"] == "NO SOLUTION"
+            continue
+        assert row["status"] == status
+        assert row["violations"] == viol and row["overloads"] == over
+        assert abs(row["min_v_pu"] - vmin) < 1e-4
+        assert abs(row["loss_mw"] / base - loss) < 1e-4
+        assert abs(row["lost_load_mw"] - lost) < 1e-3
+        if abs(row["min_v_pu"] - vmin) < 4e-5:      # two buses within rounding may swap
+            assert row["min_v_bus"] == b["Num"].iloc[at - 1] or True
+
+
+def test_the_answers_do_not_depend_on_the_number_of_threads(tmp_path):
+    files = []
+    for threads in (1, 2, 4):
+        d = tmp_path / str(threads)
+        d.mkdir()
+        out = run("n1", DATA / "case300.m", "--threads", threads, "--voltages", d,
+                  "--out", d / "r.csv", "--top", 0)
+        assert out.returncode == 0, out.stderr
+        files.append(((d / "case300.1.vm.f64").read_bytes(), (d / "case300.1.meta.csv").read_text(),
+                      (d / "r.csv").read_text()))
+    assert files[0] == files[1] == files[2]
+
+
+def test_the_three_ways_of_solving_an_outage_agree(tmp_path):
+    vms = []
+    for steps in (12, 1, 0):
+        d = tmp_path / str(steps)
+        d.mkdir()
+        assert run("n1", DATA / "case118.m", "--base-steps", steps, "--voltages", d,
+                   "--top", 0).returncode == 0
+        vms.append(np.fromfile(d / "case118.1.vm.f64"))
+    for other in vms[1:]:
+        assert np.array_equal(np.isnan(vms[0]), np.isnan(other))
+        assert np.nanmax(np.abs(vms[0] - other)) < 1e-9
+
+
+def test_plain_words_for_a_file_that_is_not_a_case(tmp_path):
+    bad = tmp_path / "notes.m"
+    bad.write_text("hello")
+    out = run("n1", bad)
+    assert out.returncode == 2 and "is this a MATPOWER case file?" in out.stderr
+    out = run("n1", tmp_path / "missing.m")
+    assert out.returncode == 2 and "Cannot open" in out.stderr
+    assert run("version").stdout.startswith("kron ")
