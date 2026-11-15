@@ -64,6 +64,7 @@ struct Engine::Impl {
   std::vector<double> V0, Vb, J0x;
   std::vector<cplx> E0, Eb;        // e^{j angle} per bus at a flat start and in the base case
   std::vector<int> on_rows;
+  std::vector<char> base_viol, base_over;   // per bus / branch: outside its limit in the base case
   LoadFlow base;
 
   Impl(const Case& cs, const Options& o) : c(cs), opt(o) {}
@@ -139,20 +140,29 @@ struct Engine::Impl {
     for (int q = P.na; q < P.N; ++q) w.V[P.mag[q - P.na]] -= dx[q];
   }
 
-  // Newton-Raphson with new factors. pivot: factorise with pivoting at every step (a flat
-  // start); otherwise refactor in the base case's pivot order and, once the mismatch is small
-  // and falling fast, reuse the last factors.
+  // Newton-Raphson with new factors. pivot: a flat start, far from the base case: the first
+  // step factorises with pivoting and the later ones keep that pivot order; otherwise refactor
+  // in the base case's pivot order and, once the mismatch is small and falling fast, reuse the
+  // last factors. A refactorisation that comes out badly conditioned is done again with
+  // pivoting. A run whose best mismatch has not improved by a tenth in opt.patience steps is
+  // given up: a converging Newton iteration improves at nearly every step.
   bool newton(Work& w, int max_it, bool pivot, Outage* out) const {
     Factor* lu = nullptr;
-    double last = std::numeric_limits<double>::infinity();
+    double last = std::numeric_limits<double>::infinity(), best = last;
+    int since_best = 0;
     for (int it = 0; it < max_it; ++it) {
       double err = mismatch(w);
       if (err < opt.tol) return true;
       if (!std::isfinite(err)) return false;
+      if (err < 0.9 * best) best = err, since_best = 0;
+      else if (++since_best >= opt.patience) return false;
       if (!(lu && !pivot && err < std::min(kChord, 0.1 * last))) {
         jacobian(w, w.Jx.data());
         if (out) ++out->factorizations;
-        if (!pivot && w.cur.refactor(w.Jx.data())) {
+        if (pivot) {
+          if (!(it > 0 && w.fresh.refactor(w.Jx.data())) && !w.fresh.factor(w.Jx.data())) return false;
+          lu = &w.fresh;
+        } else if (w.cur.refactor(w.Jx.data())) {
           lu = &w.cur;
         } else {
           if (!w.fresh.factor(w.Jx.data())) return false;
@@ -299,10 +309,15 @@ struct Engine::Impl {
 
   // What a solved state means for the operator: voltages outside the limits, losses, overloads.
   // skip: a branch row left out of the flows (the one that is out), or -1.
+  // mark: record which buses and branches are outside their limits (the base case);
+  // otherwise new_violations / new_overloads count those that are not outside in the base case.
   void summarise(const Work& w, int skip, double& loss_mw, int& overloads, int& violations,
-                 double& min_v, int& min_bus) const {
+                 double& min_v, int& min_bus, int* new_viol, int* new_over,
+                 std::vector<char>* mark_viol = nullptr, std::vector<char>* mark_over = nullptr) const {
     double loss = 0.0;
     overloads = 0;
+    if (new_viol) *new_viol = 0;
+    if (new_over) *new_over = 0;
     for (int j = 0; j < c.n_branch; ++j) {
       if (!c.on[j] || j == skip || Y.pos[j][0] < 0) continue;
       cplx vf = w.Vc[c.from[j]], vt = w.Vc[c.to[j]];
@@ -311,7 +326,11 @@ struct Engine::Impl {
       loss += sf.real() + st.real();
       if (c.rate[j] > 0) {
         double lim = (c.rate[j] + 1e-9) / c.base_mva;
-        if (std::max(std::norm(sf), std::norm(st)) > lim * lim) ++overloads;
+        if (std::max(std::norm(sf), std::norm(st)) > lim * lim) {
+          ++overloads;
+          if (mark_over) (*mark_over)[j] = 1;
+          if (new_over && !base_over[j]) ++*new_over;
+        }
       }
     }
     loss_mw = loss * c.base_mva;
@@ -321,7 +340,11 @@ struct Engine::Impl {
     for (int i = 0; i < c.n_bus; ++i) {
       int a = P.pa[i];
       if (a >= 0 && w.fixed[a]) continue;            // cut off
-      if (w.V[i] < opt.vmin || w.V[i] > opt.vmax) ++violations;
+      if (w.V[i] < opt.vmin || w.V[i] > opt.vmax) {
+        ++violations;
+        if (mark_viol) (*mark_viol)[i] = 1;
+        if (new_viol && !base_viol[i]) ++*new_viol;
+      }
       if (w.V[i] < min_v) min_v = w.V[i], min_bus = i;
     }
   }
@@ -347,7 +370,8 @@ struct Engine::Impl {
     }
     if (ok) {
       out.status = out.n_cut ? Status::Islanded : Status::Solved;
-      summarise(w, k, out.loss_mw, out.overloads, out.violations, out.min_v, out.min_v_bus);
+      summarise(w, k, out.loss_mw, out.overloads, out.violations, out.min_v, out.min_v_bus,
+                &out.new_violations, &out.new_overloads);
     }
     if (vm) {
       for (int i = 0; i < c.n_bus; ++i) vm[i] = ok ? w.V[i] : kNaN;
@@ -367,6 +391,7 @@ Engine::Engine(const Case& c, const Options& opt) : p_(new Impl(c, opt)) {
   Impl& d = *p_;
   d.opt.threads = std::max(1, d.opt.threads);
   d.opt.low_rank = std::max(0, d.opt.low_rank);
+  d.opt.patience = std::max(2, d.opt.patience);
   d.Y = build_ybus(c);
   d.P = build_jacobian_pattern(c, d.Y);
   d.cuts = find_cut_sets(c);
@@ -402,8 +427,10 @@ Engine::Engine(const Case& c, const Options& opt) : p_(new Impl(c, opt)) {
   d.base.vm = w->V;
   d.base.va_deg.resize(n);
   for (int i = 0; i < n; ++i) d.base.va_deg[i] = std::arg(w->E[i]) * 180.0 / kPi;
+  d.base_viol.assign(n, 0);
+  d.base_over.assign(c.n_branch, 0);
   d.summarise(*w, -1, d.base.loss_mw, d.base.overloads, d.base.violations, d.base.min_v,
-              d.base.min_v_bus);
+              d.base.min_v_bus, nullptr, nullptr, &d.base_viol, &d.base_over);
 }
 
 Engine::~Engine() = default;

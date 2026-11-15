@@ -108,7 +108,14 @@ Case read_matpower(const std::string& raw, const std::string& fallback_name) {
   for (const auto& r : bus) {
     int typ = static_cast<int>(r[1]);
     if (typ == 4) { ++isolated; continue; }
-    at[static_cast<long long>(r[0])] = static_cast<int>(c.num.size());
+    for (int j : {2, 3, 4, 5, 7, 8})
+      if (!std::isfinite(r[j]))
+        throw std::runtime_error("Bus " + std::to_string(static_cast<long long>(r[0])) +
+                                 " has a value that is not a finite number (column " +
+                                 std::to_string(j + 1) + " of mpc.bus).");
+    if (!at.emplace(static_cast<long long>(r[0]), static_cast<int>(c.num.size())).second)
+      throw std::runtime_error("Bus number " + std::to_string(static_cast<long long>(r[0])) +
+                               " appears more than once in mpc.bus.");
     c.num.push_back(static_cast<int>(r[0]));
     ftype.push_back(typ);
     c.pd.push_back(r[2] / c.base_mva);
@@ -131,6 +138,9 @@ Case read_matpower(const std::string& raw, const std::string& fallback_name) {
     if (it == at.end()) continue;
     int i = it->second;
     if (!(col(g, 7, 1.0) > 0)) continue;              // out of service
+    if (!std::isfinite(g[1]) || !std::isfinite(g[2]) || !std::isfinite(g[5]))
+      throw std::runtime_error("A generator at bus " + std::to_string(static_cast<long long>(g[0])) +
+                               " has a P, Q or voltage that is not a finite number.");
     c.pg[i] += g[1] / c.base_mva;
     c.qg[i] += g[2] / c.base_mva;
     if (!held[i]) {
@@ -156,6 +166,10 @@ Case read_matpower(const std::string& raw, const std::string& fallback_name) {
     auto a = at.find(static_cast<long long>(r[0])), z = at.find(static_cast<long long>(r[1]));
     if (a == at.end() || z == at.end()) { ++dropped; continue; }
     double ratio = col(r, 8, 0.0);
+    for (double v : {r[2], r[3], r[4], col(r, 5, 0.0), ratio, col(r, 9, 0.0)})
+      if (!std::isfinite(v))
+        throw std::runtime_error("Row " + std::to_string(row) + " of mpc.branch has a value "
+                                 "that is not a finite number.");
     c.from.push_back(a->second);
     c.to.push_back(z->second);
     c.file_row.push_back(row);

@@ -16,6 +16,8 @@ namespace kron {
 struct Options {
   double tol = 1e-10;      // stop when the largest power mismatch is below this (pu)
   int max_iter = 30;       // Newton steps from a flat start
+  int patience = 8;        // give a Newton run up when its best mismatch has not improved by
+                           // a tenth in this many steps (it is wandering, not converging)
   int warm_iter = 10;      // Newton steps from the base case with new factors
   int base_steps = 12;     // steps taken with the base-case factors before new ones are made
                            // (0: never use them; 1: only the first step)
@@ -42,10 +44,12 @@ struct Outage {
   int branch = -1;                   // branch row
   Status status = Status::NoSolution;
   int violations = 0;                // buses still supplied outside [vmin, vmax]
+  int new_violations = 0;            // of those, buses that are inside the limits in the base case
   double min_v = 0.0;
   int min_v_bus = -1;
   double loss_mw = 0.0;
   int overloads = 0;                 // branches above their rating
+  int new_overloads = 0;             // of those, branches within their rating in the base case
   double lost_load_mw = 0.0;         // load of the buses cut off
   int n_cut = 0;                     // buses cut off
   int steps = 0;                     // Newton steps taken

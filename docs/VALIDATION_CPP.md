@@ -7,18 +7,18 @@ in GNU Octave on its own case files, every branch taken out in turn. The C++ pro
 
 | Case | Buses | Outages | Split the grid | Solved by both | Largest \|V\| difference (pu) | Base case (pu) |
 |---|---:|---:|---:|---:|---:|---:|
-| case9 | 9 | 9 | 2 | 8 | 2.7e-11 | 6.7e-16 |
-| case14 | 14 | 20 | 1 | 20 | 2.4e-11 | 4.4e-16 |
-| case24_ieee_rts | 24 | 38 | 1 | 38 | 3.2e-11 | 8.9e-16 |
-| case30 | 30 | 41 | 3 | 41 | 7.5e-11 | 4.4e-16 |
-| case39 | 39 | 46 | 10 | 45 | 3.1e-12 | 5.7e-13 |
+| case9 | 9 | 9 | 2 | 8 | 2.7e-11 | 4.4e-16 |
+| case14 | 14 | 20 | 1 | 20 | 2.4e-11 | 6.7e-16 |
+| case24_ieee_rts | 24 | 38 | 1 | 38 | 3.2e-11 | 3.3e-16 |
+| case30 | 30 | 41 | 3 | 41 | 7.5e-11 | 5.6e-16 |
+| case39 | 39 | 46 | 10 | 45 | 3.1e-12 | 5.8e-13 |
 | case57 | 57 | 80 | 1 | 79 | 1.4e-10 | 2.0e-12 |
 | case118 | 118 | 186 | 9 | 186 | 4.2e-11 | 2.4e-14 |
-| case300 | 300 | 411 | 85 | 391 | 5.7e-11 | 9.6e-14 |
-| case1354pegase | 1,354 | 1,991 | 561 | 1,989 | 1.5e-11 | 4.7e-14 |
+| case300 | 300 | 411 | 85 | 391 | 5.7e-11 | 1.5e-13 |
+| case1354pegase | 1,354 | 1,991 | 561 | 1,989 | 1.5e-11 | 2.6e-14 |
 | case2383wp | 2,383 | 2,896 | 644 | 2,894 | 9.5e-11 | 2.0e-13 |
 | case2869pegase | 2,869 | 4,582 | 778 | 4,582 | 1.5e-11 | 3.9e-13 |
-| case9241pegase | 9,241 | 16,049 | 1,665 | 16,039 | 1.3e-10 | 2.1e-13 |
+| case9241pegase | 9,241 | 16,049 | 1,665 | 16,039 | 1.3e-10 | 3.0e-13 |
 
 Where the two did not both give an answer, or cut off different buses:
 

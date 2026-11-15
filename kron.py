@@ -34,7 +34,9 @@ def n1(case, threads=None, tol=1e-10, vmin=0.95, vmax=1.10, voltages=False):
 
     Returns a table with one row per outage: branch_row (the row in the file's branch matrix,
     from 1), from_bus, to_bus, status (OK / ISLANDED / NO SOLUTION), violations (buses outside
-    vmin..vmax), min_v_pu, min_v_bus, loss_mw, overloads, lost_load_mw, buses_cut_off.
+    vmin..vmax), min_v_pu, min_v_bus, loss_mw, overloads, lost_load_mw, buses_cut_off,
+    newton_steps, factorizations, new_violations and new_overloads (those the base case does
+    not already have).
     With voltages=True also returns |V| (pu) as an array, outages x buses in file order, NaN
     where a bus is cut off or the outage has no solution.
     Raises RuntimeError with the program's message when the case cannot be solved as given."""

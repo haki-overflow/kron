@@ -35,6 +35,11 @@ const char* kUsage =
     "  kron dump CASE.m           the case as the reader understood it, as CSV\n"
     "  kron version\n";
 
+// A mistake on the command line (the usage text is shown), as opposed to a problem with the case.
+struct UsageError : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 struct Args {
   std::string cmd, file, out, voltages;
   Options opt;
@@ -44,19 +49,19 @@ struct Args {
 Args parse(int argc, char** argv) {
   Args a;
   a.opt.threads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
-  if (argc < 2) throw std::runtime_error("");
+  if (argc < 2) throw UsageError("");
   a.cmd = argv[1];
   for (int i = 2; i < argc; ++i) {
     std::string s = argv[i];
     auto value = [&]() -> std::string {
-      if (i + 1 >= argc) throw std::runtime_error("Option " + s + " needs a value.");
+      if (i + 1 >= argc) throw UsageError("Option " + s + " needs a value.");
       return argv[++i];
     };
     auto number = [&]() {
       std::string v = value();
       char* end = nullptr;
       double x = std::strtod(v.c_str(), &end);
-      if (end == v.c_str() || *end) throw std::runtime_error("Option " + s + ": '" + v + "' is not a number.");
+      if (end == v.c_str() || *end) throw UsageError("Option " + s + ": '" + v + "' is not a number.");
       return x;
     };
     if (s == "--threads") a.opt.threads = static_cast<int>(number());
@@ -67,12 +72,12 @@ Args parse(int argc, char** argv) {
     else if (s == "--top") a.top = static_cast<int>(number());
     else if (s == "--out") a.out = value();
     else if (s == "--voltages") a.voltages = value();
-    else if (!s.empty() && s[0] == '-') throw std::runtime_error("Unknown option " + s + ".");
+    else if (!s.empty() && s[0] == '-') throw UsageError("Unknown option " + s + ".");
     else if (a.file.empty()) a.file = s;
-    else throw std::runtime_error("Only one case file can be given.");
+    else throw UsageError("Only one case file can be given.");
   }
-  if (a.opt.threads < 1) throw std::runtime_error("--threads must be at least 1.");
-  if (!(a.opt.tol > 0)) throw std::runtime_error("--tol must be greater than 0.");
+  if (a.opt.threads < 1) throw UsageError("--threads must be at least 1.");
+  if (!(a.opt.tol > 0)) throw UsageError("--tol must be greater than 0.");
   return a;
 }
 
@@ -118,17 +123,18 @@ void write_csv(const std::string& path, const Case& c, const N1Result& r) {
   std::FILE* f = std::fopen(path.c_str(), "w");
   if (!f) throw std::runtime_error("Cannot write " + path + ".");
   std::fprintf(f, "branch_row,from_bus,to_bus,status,violations,min_v_pu,min_v_bus,loss_mw,"
-                  "overloads,lost_load_mw,buses_cut_off,newton_steps,factorizations\n");
+                  "overloads,lost_load_mw,buses_cut_off,newton_steps,factorizations,new_violations,"
+                  "new_overloads\n");
   for (const Outage& o : r.outages) {
     int k = o.branch;
     if (o.status == Status::NoSolution)
-      std::fprintf(f, "%d,%d,%d,%s,,,,,,,,%d,%d\n", c.file_row[k], c.num[c.from[k]], c.num[c.to[k]],
+      std::fprintf(f, "%d,%d,%d,%s,,,,,,,,%d,%d,,\n", c.file_row[k], c.num[c.from[k]], c.num[c.to[k]],
                    status_name(o.status), o.steps, o.factorizations);
     else
-      std::fprintf(f, "%d,%d,%d,%s,%d,%.6f,%d,%.4f,%d,%.4f,%d,%d,%d\n", c.file_row[k],
+      std::fprintf(f, "%d,%d,%d,%s,%d,%.6f,%d,%.4f,%d,%.4f,%d,%d,%d,%d,%d\n", c.file_row[k],
                    c.num[c.from[k]], c.num[c.to[k]], status_name(o.status), o.violations, o.min_v,
                    c.num[o.min_v_bus], o.loss_mw, o.overloads, o.lost_load_mw, o.n_cut, o.steps,
-                   o.factorizations);
+                   o.factorizations, o.new_violations, o.new_overloads);
   }
   std::fclose(f);
 }
@@ -164,8 +170,8 @@ int cmd_n1(const Case& c, Args a) {
     solved += o.status == Status::Solved;
     split += o.status == Status::Islanded;
     none += o.status == Status::NoSolution;
-    viol += o.status != Status::NoSolution && o.violations > b.violations;
-    over += o.status != Status::NoSolution && o.overloads > b.overloads;
+    viol += o.status != Status::NoSolution && o.new_violations > 0;
+    over += o.status != Status::NoSolution && o.new_overloads > 0;
     flat += o.flat_start;
     steps += o.steps;
     facts += o.factorizations;
@@ -181,10 +187,12 @@ int cmd_n1(const Case& c, Args a) {
   std::printf("  solved, grid intact        %7d\n", solved);
   std::printf("  solved, grid split         %7d   (the part still supplied is solved)\n", split);
   std::printf("  no load-flow solution      %7d\n", none);
-  std::printf("  more voltage violations than the base case  %d\n", viol);
-  std::printf("  more overloads than the base case           %d\n", over);
+  std::printf("  put a bus outside %.2f-%.2f pu that is inside in the base case  %d\n", a.opt.vmin,
+              a.opt.vmax, viol);
+  std::printf("  overload a branch that is within its rating in the base case  %d\n", over);
 
   // worst first: no solution, then lost load, new violations, new overloads, lowest voltage
+  // (violations the base case already has are not held against an outage)
   std::vector<int> order(total);
   for (int i = 0; i < total; ++i) order[i] = i;
   auto rank = [&](int i) { return r.outages[i].status == Status::NoSolution ? 0 : 1; };
@@ -192,23 +200,23 @@ int cmd_n1(const Case& c, Args a) {
     const Outage &p = r.outages[x], &q = r.outages[y];
     if (rank(x) != rank(y)) return rank(x) < rank(y);
     if (p.lost_load_mw != q.lost_load_mw) return p.lost_load_mw > q.lost_load_mw;
-    if (p.violations != q.violations) return p.violations > q.violations;
-    if (p.overloads != q.overloads) return p.overloads > q.overloads;
+    if (p.new_violations != q.new_violations) return p.new_violations > q.new_violations;
+    if (p.new_overloads != q.new_overloads) return p.new_overloads > q.new_overloads;
     return p.min_v < q.min_v;
   });
   int shown = std::min(a.top, total);
   if (shown > 0) {
     std::printf("\nworst %d outages\n", shown);
     std::printf("  %-16s %-12s %10s %10s %9s %9s %11s\n", "branch", "status", "lost MW", "cut off",
-                "violat.", "overl.", "lowest V");
+                "new viol.", "new ovl.", "lowest V");
     for (int q = 0; q < shown; ++q) {
       const Outage& o = r.outages[order[q]];
       if (o.status == Status::NoSolution)
         std::printf("  %-16s %-12s\n", branch_name(c, o.branch).c_str(), status_name(o.status));
       else
         std::printf("  %-16s %-12s %10.1f %10d %9d %9d %11.4f\n", branch_name(c, o.branch).c_str(),
-                    status_name(o.status), o.lost_load_mw, o.n_cut, o.violations, o.overloads,
-                    o.min_v);
+                    status_name(o.status), o.lost_load_mw, o.n_cut, o.new_violations,
+                    o.new_overloads, o.min_v);
     }
   }
   std::printf("\ntime: base case and set-up %.3f s, N-1 %.3f s on %d thread(s), %.4f ms per outage\n",
@@ -235,15 +243,18 @@ int main(int argc, char** argv) {
       return 0;
     }
     if (a.cmd != "n1" && a.cmd != "pf" && a.cmd != "dump")
-      throw std::runtime_error("Unknown command '" + a.cmd + "'.");
-    if (a.file.empty()) throw std::runtime_error("Give a MATPOWER case file.");
+      throw UsageError("Unknown command '" + a.cmd + "'.");
+    if (a.file.empty()) throw UsageError("Give a MATPOWER case file.");
     Case c = read_matpower_file(a.file);
     if (a.cmd == "dump") return cmd_dump(c);
     if (a.cmd == "pf") return cmd_pf(c, a);
     return cmd_n1(c, a);
-  } catch (const std::exception& e) {
+  } catch (const UsageError& e) {
     if (*e.what()) std::fprintf(stderr, "kron: %s\n\n", e.what());
     std::fputs(kUsage, stderr);
+    return 2;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "kron: %s\n", e.what());
     return 2;
   }
 }

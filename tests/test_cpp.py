@@ -87,8 +87,11 @@ def test_the_results_table_is_the_python_engines(name, tmp_path):
         assert abs(row["min_v_pu"] - vmin) < 1e-4
         assert abs(row["loss_mw"] / base - loss) < 1e-4
         assert abs(row["lost_load_mw"] - lost) < 1e-3
-        if abs(row["min_v_pu"] - vmin) < 4e-5:      # two buses within rounding may swap
-            assert row["min_v_bus"] == b["Num"].iloc[at - 1] or True
+        # the bus with the lowest voltage: the same one, unless another is within rounding of it
+        if row["min_v_bus"] != b["Num"].iloc[at - 1]:
+            V = grid.outage(k)[0]
+            other = int(np.flatnonzero(b["Num"].to_numpy() == row["min_v_bus"])[0])
+            assert abs(V[other] - V[at - 1]) < 1e-6
 
 
 def test_the_answers_do_not_depend_on_the_number_of_threads(tmp_path):
@@ -138,3 +141,41 @@ def test_the_python_wrapper_returns_the_table_and_the_voltages():
     assert np.array_equal(np.isnan(vm).sum(axis=1)[table["status"] == "ISLANDED"], cut)
     with pytest.raises(RuntimeError, match="Cannot open"):
         kron.n1(DATA / "missing.m")
+
+
+@pytest.mark.parametrize("name", ["case118", "case300"])
+def test_new_violations_are_those_the_base_case_does_not_have(name):
+    sys.path.insert(0, str(ROOT))
+    import kron
+    os.environ["KRON_BIN"] = str(KRON)
+    table, vm = kron.n1(DATA / f"{name}.m", voltages=True)
+    base = v.stored(name)[2][0]                                  # MATPOWER's base case
+    outside = lambda x: (x < 0.95) | (x > 1.10)                  # noqa: E731 (NaN is neither)
+    solved = (table["status"] != "NO SOLUTION").to_numpy()
+    assert np.array_equal(table["violations"].to_numpy(float)[solved], outside(vm[solved]).sum(axis=1))
+    assert np.array_equal(table["new_violations"].to_numpy(float)[solved],
+                          (outside(vm[solved]) & ~outside(base)).sum(axis=1))
+    assert (table["new_overloads"].to_numpy(float)[solved] <= table["overloads"].to_numpy(float)[solved]).all()
+    assert outside(base).any() and (table["new_violations"] < table["violations"]).any()
+
+
+def test_problems_with_the_data_are_named_without_the_usage_text(tmp_path):
+    text = (DATA / "case9.m").read_text()
+    twice = tmp_path / "twice.m"
+    twice.write_text(text.replace("mpc.bus = [", "mpc.bus = [\n\t1\t1\t0\t0\t0\t0\t1\t1\t0\t345\t1\t1.1\t0.9;", 1))
+    out = run("n1", twice)
+    assert out.returncode == 2 and out.stderr.strip() == "kron: Bus number 1 appears more than once in mpc.bus."
+    nan = tmp_path / "nan.m"
+    nan.write_text(text.replace("\t0.085\t", "\tNaN\t", 1))
+    out = run("n1", nan)
+    assert out.returncode == 2 and "not a finite number" in out.stderr and "--threads" not in out.stderr
+    out = run("n1", DATA / "case9.m", "--nonsense")
+    assert out.returncode == 2 and "Unknown option --nonsense" in out.stderr and "--threads" in out.stderr
+
+
+def test_an_outage_without_a_solution_is_given_up_early():
+    out = run("n1", DATA / "case300.m", "--threads", 1, "--top", 0)
+    work = [line for line in out.stdout.splitlines() if line.startswith("work:")][0]
+    per_outage = float(work.split(" and ")[1].split()[0])        # new factorisations per outage
+    assert "no load-flow solution           19" in out.stdout
+    assert per_outage < 1.6                                      # 2.2 before the stall test

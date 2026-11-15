@@ -310,10 +310,6 @@ def report(rows, sample):
         out += ["", f"(est.): pandapower ran a random sample of {sample} outages; its total is "
                     "scaled up from that. Run with `--full` to time every outage."]
     out += ["", "Timings on a shared cloud machine move by 10 to 20 % from run to run.", "",
-            "Where Kron (C++) is slower per outage (case300): 19 of its 411 outages have no load-flow",
-            "solution. Before saying so Kron tries each again from a flat start, 30 Newton steps with",
-            "new factors every step, and those 19 outages make 85 % of all its factorisations on this",
-            "case. lightsim2grid returns nothing for them, nor for the 86 outages that split the grid.", "",
             "## Outages answered", "",
             "An outage that splits the grid counts as answered when the part still connected to the",
             "slack bus is solved. The outages Kron does not answer have no load-flow solution; MATPOWER",
