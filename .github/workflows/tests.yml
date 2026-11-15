@@ -6,12 +6,20 @@ on:
 
 jobs:
   tests:
-    name: build the C++ engine, run every test
-    runs-on: ubuntu-latest
+    name: build the C++ engine, run every test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
-      - name: KLU (SuiteSparse)
+      - name: KLU (SuiteSparse) on Linux
+        if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libsuitesparse-dev
+      - name: KLU (SuiteSparse) on macOS
+        if: runner.os == 'macOS'
+        run: brew install suite-sparse
       - name: build
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j4
       - name: C++ unit tests

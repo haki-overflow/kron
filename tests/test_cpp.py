@@ -125,3 +125,16 @@ def test_plain_words_for_a_file_that_is_not_a_case(tmp_path):
     out = run("n1", tmp_path / "missing.m")
     assert out.returncode == 2 and "Cannot open" in out.stderr
     assert run("version").stdout.startswith("kron ")
+
+
+def test_the_python_wrapper_returns_the_table_and_the_voltages():
+    sys.path.insert(0, str(ROOT))
+    import kron
+    os.environ["KRON_BIN"] = str(KRON)
+    table, vm = kron.n1(DATA / "case118.m", threads=2, voltages=True)
+    assert len(table) == 186 and vm.shape == (186, 118)
+    assert (table["status"] == "ISLANDED").sum() == 9 and (table["status"] == "OK").sum() == 177
+    cut = table.loc[table["status"] == "ISLANDED", "buses_cut_off"].to_numpy()
+    assert np.array_equal(np.isnan(vm).sum(axis=1)[table["status"] == "ISLANDED"], cut)
+    with pytest.raises(RuntimeError, match="Cannot open"):
+        kron.n1(DATA / "missing.m")
