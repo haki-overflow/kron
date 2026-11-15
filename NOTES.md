@@ -4,7 +4,7 @@ Kept up to date by the AI agent at the end of each step and before a long sessio
 compacted, so that a new session (or the owner) can pick the work up from this file alone.
 Read with AGENTS.md (the aim, the plan, the rules).
 
-Last updated: 2026-11-12.
+Last updated: 2026-11-15.
 
 ## The repositories
 
@@ -17,9 +17,10 @@ Last updated: 2026-11-12.
 ## Decisions made with the owner
 
 - One problem, done deeply: exact AC N-1 contingency analysis, validated and fast.
-- The engine will be C++ only, with a command-line program. Python stays for the validation and
-  benchmark scripts and, late, a thin optional wrapper. The Python engine here stays as an
-  independent second implementation until the C++ one is validated.
+- The engine is C++ only, with a command-line program. Python stays for the validation and
+  benchmark scripts and a thin wrapper. The Python engine stays as an independent second
+  implementation that the C++ results are tested against.
+- Stopping tolerance 1e-10 pu; KLU (LGPL) orders and factorises.
 - Licence: BSD 3-Clause.
 - Commits show only the owner (author and committer), with no Claude lines in the message. In a
   cloud session that needs `git config --local user.name / user.email` and an unsigned commit
@@ -34,7 +35,8 @@ Last updated: 2026-11-12.
 1. The app was split out to `gridlens-workspace`; the engine was brought here (load flow, N-1,
    readers, 100 tests).
 2. Benchmark: `bench/run.py` (see below).
-3. Validation against MATPOWER itself, every outage of twelve cases (119 tests).
+3. Validation against MATPOWER itself, every outage of twelve cases.
+4. The C++ engine, validated and benchmarked (see below).
 
 ## Step 2, the benchmark: what was learned
 
@@ -101,32 +103,48 @@ Left for later:
 - N-1 with generator Q limits on is not validated against MATPOWER yet.
 - Generator outages are not in the engine yet (plan step 5).
 
-## Step 4, the C++ engine: design written (2026-11-12), waiting for the owner
+## Step 4, the C++ engine: built (2026-11-15)
 
-docs/DESIGN.md is the design: structure, data layout, the algorithm, threads, the command-line
-program, milestones M0 to M5 with a gate each, risks. Nothing is built yet.
+The owner said "complete the project properly"; both open questions were taken as agreed
+(tolerance 1e-10 pu, KLU). What exists:
 
-Measured for it:
-- Profile of n1.py per outage: about one factorisation (1.34 ms at 1,354 buses, 11.5 ms at
-  9,241), two solves (0.29 / 2.0 ms each) and the Woodbury first step (0.75 / 4.7 ms).
-- `bench/prototype_no_refactor.py`: about 97 % of outages on the pegase cases (77 % on case300)
-  converge with no new factorisation at all, in about five solves, with the same answers. In
-  Python that is only 10 to 15 % faster, because solves are slow there; whether it wins in C++
-  depends on the cost of a solve against a factorisation in KLU. The design builds both
-  strategies and lets the benchmark choose (M2).
-- This machine has g++ 13, cmake 3.28 and the KLU runtime library; the KLU headers
-  (libsuitesparse-dev) are not installed yet.
+- `cpp/`: reader, Ybus and Jacobian patterns, bridges, LU wrapper, load flow and N-1 engine,
+  the program `kron` (n1, pf, dump, version), unit tests (`kron_tests`). Build:
+  `cmake -S . -B build && cmake --build build -j` (needs libsuitesparse-dev).
+- Validation: `python tools/validate_n1.py REF_DIR MATPOWER_DATA --engine build/kron --write`
+  writes docs/VALIDATION_CPP.md. Same verdict as MATPOWER on all 26,349 outages, |V| within
+  1.4e-10 pu.
+- Benchmark: `bench/run.py --large --write` now times the C++ engine too. One core per outage:
+  0.59 / 1.4 / 6.1 ms at 1,354 / 2,869 / 9,241 buses against lightsim2grid's 1.1 / 2.8 / 13.0;
+  slower on case300 (0.54 against 0.38 ms). Four cores: 9,241 buses in 24.7 s.
+- Tests: 142 (pytest) plus the C++ unit tests; CI builds the C++ and runs everything on Linux
+  and macOS.
+- docs/DESIGN.md section 13 records the gates, what was added to the design and the weak
+  points. docs/STUDY_GUIDE.md is the owner's guide with interview questions. `kron.py` is the
+  Python wrapper. `tools/get_cases.sh` downloads the large cases into cases/ (not kept in the
+  repository: MATPOWER's case files have their own terms).
 
-Waiting for the owner on: (1) default tolerance 1e-10 instead of 1e-8, (2) KLU under LGPL as
-the sparse solver, (3) go-ahead for M0.
+Learned on the way:
+- lightsim2grid does not converge at 1e-10 pu on the pegase cases, so the benchmark runs it and
+  pandapower at 1e-8 and Kron at 1e-10.
+- This machine's timings move by 10 to 20 % between runs; compare two variants by alternating
+  runs, not by one run each.
+- gprof does not see time inside libklu; valgrind --tool=callgrind does.
+- C++ complex multiplication without -fcx-limited-range is a slow library call.
+- KLU's solve is not safe on factors shared between threads (its workspace is inside them).
+- pandas.read_csv needs float_precision="round_trip" to read back %.17g exactly.
 
-Also promised and not written yet: the study guide for steps 1 to 3 (power-system side and
-software side, with interview questions).
+What could come next (nothing is promised to the owner):
+- A sound early exit for outages without a solution (they cost about 40 factorisations each).
+- Generator Q limits and generator outages in the C++ engine, validated against MATPOWER with
+  enforce_q_lims.
+- Fewer steps per outage (quasi-Newton on the base factors) or sparse-right-hand-side solves.
+- Windows build; pre-built binaries; a pip-installable wheel.
+- N-2 with screening; the GPU study.
 
 ## Open items
 
 - `gridlens-workspace`: its automatic test run on GitHub was failing (red X); not looked at.
-- Fast Decoupled and Gauss-Seidel are still in solver.py as cross-checks; they go with the C++
-  engine.
+- Fast Decoupled and Gauss-Seidel are still in solver.py as cross-checks of the Python engine.
 - GPU attempt: no GPU in the cloud sessions; needs a machine with one (the owner's, or a free
   Colab / Kaggle notebook).

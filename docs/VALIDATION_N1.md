@@ -1,4 +1,4 @@
-# Validation: Kron's N-1 against MATPOWER, outage by outage
+# Validation: the Python engine against MATPOWER, outage by outage
 
 Made by `python tools/validate_n1.py --write`. The reference is MATPOWER 8.0 itself, run
 in GNU Octave by `tools/matpower_n1.m` on MATPOWER's own case files: every branch taken
@@ -13,7 +13,7 @@ an hour on four cores for the 9,241-bus case.
 
 Kron stops when the largest power mismatch is below a tolerance. The voltage columns show
 the largest difference in |V| from MATPOWER over every outage both solved and every bus
-still supplied, at Kron's default tolerance (1e-8 pu) and at a tighter one (1e-10 pu).
+still supplied, at a tolerance of 1e-8 pu and at Kron's default, 1e-10 pu.
 
 | Case | Buses | Outages | Split the grid | Solved by both | \|V\| difference, 1e-8 | \|V\| difference, 1e-10 |
 |---|---:|---:|---:|---:|---:|---:|

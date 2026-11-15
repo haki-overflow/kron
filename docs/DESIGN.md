@@ -1,8 +1,8 @@
 # Design: the C++ engine
 
-Status: proposed, 2026-11-12. Nothing here is built yet. This document fixes what the C++ engine
-must do, how it is checked and in what order it is built, so that any session can implement a
-milestone against it. Change it only with the owner's agreement, and record why.
+Status: built, 2026-11-15 (milestones M0 to M4; section 13 says what was built, what was
+measured and where the result differs from this plan). Sections 1 to 12 are the design as it
+was proposed on 2026-11-12, kept as written.
 
 ## 1. What is being built
 
@@ -216,3 +216,72 @@ fixed tests.
 
 1. Default tolerance 1e-10 pu instead of 1e-8 (recommended).
 2. KLU as the solver, under LGPL, stated in the README (recommended).
+
+## 13. What was built (2026-11-15)
+
+The owner agreed to both open questions: the tolerance is 1e-10 pu and KLU is the solver.
+
+**Gates**
+
+| | Gate | Result |
+|---|---|---|
+| M0 | Reader identical to Python's; base case within 1e-9 pu of MATPOWER | Passed: tables identical on the 8 stored cases (tests/test_cpp.py); base case within 2e-12 pu on 12 cases |
+| M1 | Same verdict as MATPOWER on all 26,349 outages; \|V\| within 1e-8 pu | Passed: same verdict on every outage, \|V\| within 1.4e-10 pu (docs/VALIDATION_CPP.md) |
+| M2 | T1: at or below lightsim2grid per outage on the three large cases. T2: half its time | T1 passed. T2: 0.59 / 1.4 / 6.1 ms against 1.1 / 2.8 / 13.0 ms, so 0.54, 0.50 and 0.47 of its time: met on the largest case, just missed on the other two. Slower than lightsim2grid on case300 (0.54 against 0.38 ms) |
+| M3 | Identical output for 1, 2 and 4 threads; T3: 9,241 buses under 60 s on 4 cores | Passed: byte-identical files (tests/test_cpp.py); 24.7 s, 4.0 times the one-core speed |
+| M4 | Wrapper, benchmark column, README, 5-minute path | Done for Linux and macOS, built from source. No pre-built binaries, and Windows was not tried |
+| M5 | Own sparse LU | Not done as planned; see "own solves" below |
+
+Numbers: docs/BENCHMARK.md (one run of `bench/run.py --large` on a shared 4-core machine; they
+move by 10 to 20 % between runs).
+
+**Strategy A or B (section 7).** Measured on one core, per outage, with the first C++ version:
+
+| | 1,354 buses | 2,869 buses | 9,241 buses |
+|---|---:|---:|---:|
+| B: base-case factors throughout (`--base-steps 12`) | 0.77 ms | 1.88 ms | 7.4 ms |
+| A as in n1.py: first step from the base factors, then new ones (`--base-steps 1`) | 0.94 ms | 2.40 ms | 9.5 ms |
+| New factors at every step (`--base-steps 0`), the plain way | 1.12 ms | 2.81 ms | 11.5 ms |
+
+B is the default. With it about 6.2 Newton steps and 0.09 new factorisations are made per
+outage on the large cases. The plain way lands on lightsim2grid's time, which fits: it is what
+lightsim2grid does.
+
+**What was added to the design**
+
+- *The first step needs no solve.* At the base-case solution the mismatch is zero except at the
+  slots M, so J0^-1 f is a combination of the columns of Z already computed.
+- *Own triangular solves on KLU's factors.* KLU orders and factorises (no block triangular
+  form, no row scaling, so P A Q = L U); the factors are copied into plain compressed columns
+  and solved by Kron, four right-hand sides side by side, skipping columns whose right-hand side
+  is still zero. Measured against KLU's own solve in alternating runs: 12 to 15 % less time per
+  outage. This also settles the thread question of section 8: KLU keeps its solve workspace
+  inside the factors, so each thread factorises the base case for itself.
+- *Phasors are turned, not recomputed.* e^{j angle} is multiplied by e^{-j change} (a short
+  series below 0.03 rad) at each step instead of a sine and a cosine per bus.
+- *`-fcx-limited-range`.* Without it every complex product was a library call checking for
+  infinities.
+- *Ybus is changed in place.* Each thread keeps one copy, changes four entries for an outage
+  and puts them back.
+
+**Where the code differs from section 4.** Fewer, larger files: `case.hpp` (the case and the
+reader), `network.hpp` (Ybus, the Jacobian pattern, the bridges), `lu.hpp`, `engine.hpp` (the
+load flow and N-1). The unit tests use a small macro of their own, not doctest. The program has
+two more commands and options than section 9: `kron dump` (the case as read, for the reader
+test), `--base-steps` and `--top`.
+
+**Where the time goes now** (case2869pegase, one core, by instruction count before the own
+solves): about half in the triangular solves, about 40 % in Kron's own loops (mismatch, vector
+updates, results), the rest in copies.
+
+**Known weak points**
+
+- An outage without a solution costs about 40 factorisations (10 warm steps, then 30 from a
+  flat start with pivoting). On case300 the 19 such outages make 85 % of all factorisations.
+  A sound early exit for a diverging Newton iteration would fix that; none is in, because it
+  must not change a verdict.
+- The triangular solves are bound by memory access. A real gain needs solves that exploit the
+  sparsity of the right-hand side and of the part of the answer that is used, or fewer steps
+  (a quasi-Newton update on top of the base factors); neither was tried.
+- Not in the engine: generator Q limits, generator outages, N-2.
+

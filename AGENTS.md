@@ -12,21 +12,17 @@ Kron started (2026-11-11) from the load flow and N-1 of GridLens, the owner's br
 simulator (`haki-overflow/gridlens-workspace`, a separate side project). Kron is the main project.
 The name: Kron reduction, the classic network-reduction method.
 
-## Plan (agreed with the owner)
+## Plan (agreed with the owner) and where it stands
 1. Done: the Python engine (load flow, N-1, readers, tests) brought over on its own.
 2. Done: a one-command benchmark against pandapower and lightsim2grid (`bench/run.py`),
    published with the numbers where Kron loses.
 3. Done: every outage of twelve MATPOWER cases (up to 9,241 buses) checked against MATPOWER
-   itself: the same verdict everywhere, |V| within 1.3e-7 pu (7e-10 at a tighter tolerance).
-   docs/VALIDATION_N1.md; the cases up to 300 buses run in the tests.
-4. Next: C++ engine and command-line program, built to docs/DESIGN.md (milestones M0 to M5,
-   each with a measured gate). No Python is needed to run it. Python stays for the
-   validation and benchmark scripts and, late, a thin optional wrapper. The Python engine here
-   stays in the tests as an independent second implementation until the C++ one is validated.
-5. Multi-core across outages, generator outages, report only new violations. Then an honest GPU
-   attempt with a written go / no-go.
-6. README, 5-minute demo, short technical report. A study guide for the owner is written with
-   each phase (power-system side and software side): what was built, why, interview questions.
+   itself (docs/VALIDATION_N1.md for the Python engine, docs/VALIDATION_CPP.md for the C++ one).
+4. Done: the C++ engine and the program `kron`, built to docs/DESIGN.md; section 13 of that
+   file records the gates and what differs from the plan. Threads included.
+5. Not started: generator outages and Q limits in the C++ engine, reporting only new
+   violations, a Windows build and binaries, N-2, the GPU study. See NOTES.md for the order
+   suggested; agree it with the owner first.
 
 Measured numbers: docs/BENCHMARK.md (made by `python bench/run.py --large --write`).
 
@@ -34,7 +30,8 @@ Measured numbers: docs/BENCHMARK.md (made by `python bench/run.py --large --writ
 - Do not change solver maths unless asked. After a refactor, show old and new outputs match.
 - No performance or accuracy claim in the README without a script in the repo that reproduces it.
 - Say plainly what is not validated.
-- Dependencies: numpy, scipy, pandas, pytest. Ask before adding one.
+- Dependencies: Python: numpy, scipy, pandas, pytest (bench/ has its own list). C++: KLU only.
+  Ask before adding one.
 - Commits: authored and committed as the owner, with no Claude attribution lines in the message
   (owner's instruction). In a fresh clone set `git config --local user.name` / `user.email` to
   the owner's GitHub identity before committing; ask the owner for it if it is not set.
@@ -44,22 +41,31 @@ Measured numbers: docs/BENCHMARK.md (made by `python bench/run.py --large --writ
 
 ## Layout
 ```
-solver.py    ybus_sparse, newton_raphson (sparse, analytical Jacobian), dc_loadflow,
-             solve_with_qlimits (PV -> PQ switching); fast_decoupled and gauss_seidel
-             (dense, small cases) kept as cross-checks
-studies.py   contingency (N-1, the plain definition), outage, solve_supplied, overloads
-n1.py        fast exact N-1: Grid (set up once per case), Jacobian (one pattern and ordering
-             for every outage), first_step (Woodbury), cut_sets (bridges)
-gridcore.py  prep_case (validation, islands), loadflow (fallback chain, failure_hint),
-             solve_case (on a model.Case), CASES (small examples)
-model.py     element model: Case with bus / branch / gen / load / shunt tables
-formats.py   readers: MATPOWER .m, IEEE CDF, CSV
-bench/       run.py: the benchmark against pandapower and lightsim2grid (its own requirements.txt);
-             prototype_no_refactor.py: the experiment behind docs/DESIGN.md section 3
-tools/       matpower_n1.m / .sh (MATPOWER in Octave on every outage), validate_n1.py (Kron
-             against it, writes docs/VALIDATION_N1.md); reference_pf.py (makes tests/data/reference_pf.json with PYPOWER),
-             validation_report.py (writes docs/VALIDATION.md)
-tests/       python -m pytest -q
+cpp/include/kron/  case.hpp (the case, the MATPOWER reader), network.hpp (Ybus, the Jacobian
+                   pattern, bridges), lu.hpp (KLU factorises, own triangular solves),
+                   engine.hpp (the load flow and N-1)
+cpp/src/           reader.cpp, network.cpp, lu.cpp, engine.cpp
+cpp/app/kron.cpp   the program: kron n1 | pf | dump | version
+cpp/tests/         test_kron.cpp -> kron_tests (run by ctest)
+kron.py            thin Python wrapper around the program
+solver.py          the Python reference engine: ybus_sparse, newton_raphson, dc_loadflow,
+                   solve_with_qlimits; fast_decoupled and gauss_seidel as cross-checks
+studies.py         N-1 by its plain definition (contingency, outage, solve_supplied, overloads)
+n1.py              the fast exact N-1 in Python: Grid, Jacobian, first_step (Woodbury), cut_sets
+gridcore.py        prep_case (validation, islands), loadflow (fallback chain), solve_case, CASES
+model.py, formats.py   element model; readers (MATPOWER .m, IEEE CDF, CSV)
+bench/             run.py (the benchmark; its own requirements.txt),
+                   prototype_no_refactor.py (the experiment behind docs/DESIGN.md section 3)
+tools/             matpower_n1.m / .sh (MATPOWER in Octave on every outage), validate_n1.py
+                   (Kron against it; --engine build/kron for the C++ program), get_cases.sh,
+                   reference_pf.py, validation_report.py (docs/VALIDATION.md)
+tests/             python -m pytest -q; tests/test_cpp.py needs build/kron (or KRON_BIN)
+```
+
+Build and test everything:
+```
+cmake -S . -B build && cmake --build build -j && ctest --test-dir build
+python -m pytest -q
 ```
 
 ## Data model
