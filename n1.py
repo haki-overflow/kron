@@ -12,7 +12,7 @@ bridges (the only branches whose outage can cut buses off) with the buses
 each one cuts off, and the base case solved, its Jacobian factorised.
 
 Per outage: subtract the branch's four admittances from a copy of the Ybus
-values and run Newton-Raphson (tol 1e-8 pu, as solver.newton_raphson) from
+values and run Newton-Raphson (to TOL, 1e-10 pu) from
 the base-case solution:
 - the first step needs no new factorisation: at the base point the outage
   changes the Jacobian only in the rows and columns of the branch ends and
@@ -45,7 +45,8 @@ from scipy.sparse.linalg import splu
 from solver import _on, _va, branch_admittances, ybus_sparse
 from studies import branch_names
 
-TOL, MAX_ITER, MAX_ROUNDS = 1e-8, 30, 20      # as solver.newton_raphson / solve_with_qlimits
+TOL, MAX_ITER, MAX_ROUNDS = 1e-10, 30, 20     # TOL: largest power mismatch, pu (1e-10 keeps |V|
+                                              # within 1e-9 pu of MATPOWER: docs/VALIDATION_N1.md)
 WARM_ITER = 10      # a warm start that has not converged by then is solved again from flat
 LOW_RANK = 16       # the first step uses the base factors when at most this many slots change
 CHORD = 1e-3        # warm solves reuse the last factors below this mismatch (Grid.newton)
