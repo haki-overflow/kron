@@ -229,7 +229,7 @@ The owner agreed to both open questions: the tolerance is 1e-10 pu and KLU is th
 | M1 | Same verdict as MATPOWER on all 26,349 outages; \|V\| within 1e-8 pu | Passed: same verdict on every outage, \|V\| within 1.4e-10 pu (docs/VALIDATION_CPP.md) |
 | M2 | T1: at or below lightsim2grid per outage on the three large cases. T2: half its time | T1 passed. T2: 0.52 / 1.4 / 5.3 ms against 1.1 / 2.7 / 11.7 ms, so 0.47, 0.52 and 0.45 of its time: met on two of the three, just missed on the 2,869-bus case. Level with lightsim2grid on case300 (0.24 against 0.22 ms) |
 | M3 | Identical output for 1, 2 and 4 threads; T3: 9,241 buses under 60 s on 4 cores | Passed: byte-identical files (tests/test_cpp.py); 21.6 s, 4.0 times the one-core speed |
-| M4 | Wrapper, benchmark column, README, 5-minute path | Done for Linux and macOS, built from source, with an HTML report (`--report`). No pre-built binaries, and Windows was not tried |
+| M4 | Wrapper, benchmark column, README, 5-minute path | Done: built from source on Linux and macOS, a ready-made `kron.exe` for Windows, an HTML report (`--report`) |
 | M5 | Own sparse LU | Not done as planned; see "own solves" below |
 
 Numbers: docs/BENCHMARK.md (one run of `bench/run.py --large` on a shared 4-core machine; they
@@ -290,6 +290,7 @@ updates, results), the rest in copies.
   sparsity of the right-hand side and of the part of the answer that is used, or fewer steps
   (a quasi-Newton update on top of the base factors); neither was tried.
 - Not in the engine: generator Q limits, generator outages, N-2.
+- No ready-made programs for Linux or macOS (they build from source in under a minute).
 
 **Added on 2026-11-16**
 
@@ -302,4 +303,24 @@ updates, results), the rest in copies.
   every outage to filter, search and sort. No server and nothing to install.
 - *Messages.* A bus number that appears twice and a value that is not a finite number are named
   as such; the usage text is shown only for a wrong command line.
+
+**Windows (2026-11-16)**
+
+- *One file.* `tools/build_windows.sh` cross-compiles `kron.exe` on Linux with MinGW-w64
+  (posix threads) and, with `KRON_KLU_SOURCE`, compiles KLU, BTF, AMD and COLAMD from a
+  SuiteSparse source tree into it, linked statically: 1.4 MB, needing only KERNEL32, SHELL32
+  and msvcrt, which every Windows has. The risk named in section 11 (SuiteSparse on Windows)
+  is avoided by not needing a Windows build of SuiteSparse at all.
+- *The quick way.* `kron CASE.m`, which is what dropping a file on `kron.exe` does: the N-1,
+  `CASE.n1.html` and `CASE.n1.csv` beside the case (the temporary folder if that place cannot
+  be written to), the report opened in the browser. When the program owns its console window
+  it waits for Enter before the window closes, also after an error.
+- *Tested.* All of tests/test_cpp.py passes on `kron.exe` under Wine here, and on a Windows
+  machine in CI on every push, with the quick way run there too. Not tested: the browser
+  actually opening and the wait for Enter, which need a person at a Windows desktop; the
+  fallback to the temporary folder.
+- *Same bytes everywhere.* Result files are opened in binary mode, so the CSV and the report
+  are identical on Linux, macOS and Windows.
+- *Known limits.* `kron.exe` is not signed (Windows asks once before running it). File paths
+  go through the system code page, so a path with characters outside it may not open.
 

@@ -117,8 +117,8 @@ The owner said "complete the project properly"; both open questions were taken a
 - Benchmark: `bench/run.py --large --write` now times the C++ engine too. One core per outage:
   0.59 / 1.4 / 6.1 ms at 1,354 / 2,869 / 9,241 buses against lightsim2grid's 1.1 / 2.8 / 13.0;
   slower on case300 (0.54 against 0.38 ms). Four cores: 9,241 buses in 24.7 s.
-- Tests: 147 (pytest) plus the C++ unit tests; CI builds the C++ and runs everything on Linux
-  and macOS.
+- Tests: 148 (pytest) plus the C++ unit tests; CI builds the C++ and runs everything on Linux
+  and macOS, and runs the program's tests on Windows.
 - docs/DESIGN.md section 13 records the gates, what was added to the design and the weak
   points. docs/STUDY_GUIDE.md is the owner's guide with interview questions. `kron.py` is the
   Python wrapper. `tools/get_cases.sh` downloads the large cases into cases/ (not kept in the
@@ -151,11 +151,29 @@ Second pass, 2026-11-16 (the owner asked to fix problems and improve, then for a
   2,869 / 9,241 buses against lightsim2grid's 1.1 / 2.7 / 11.7; case300 0.24 against 0.22;
   9,241 buses on four cores 21.6 s.
 
+Windows, 2026-11-16 (the owner chose "make Kron a Windows app": a kron.exe to download, the
+report page as its UI):
+- `tools/build_windows.sh SUITESPARSE_DIR` cross-compiles a static kron.exe (MinGW-w64, KLU
+  compiled in via the CMake option KRON_KLU_SOURCE) into dist/kron-windows-x64/ with a
+  README.txt, an example case and the licences, and zips it. Needs `apt-get install mingw-w64
+  zip` and `git clone --depth 1 --branch v7.8.3 https://github.com/DrTimothyAldenDavis/SuiteSparse`.
+- `kron CASE.m` is the quick way (drop a case on kron.exe): report and CSV beside the case,
+  browser opened, the window waits for Enter. `--no-open` for tests.
+- Checked here under Wine (`apt-get install wine64 wine`; run with WINEDEBUG=-all and a
+  WINEPREFIX in the scratch folder): all of tests/test_cpp.py passes with KRON_BIN pointing at
+  a two-line script that runs `wine kron.exe "$@"`.
+- CI (tests.yml): `windows-build` cross-compiles and uploads the folder; `windows-test` runs
+  tests/test_cpp.py and the quick way on windows-latest. Both pass.
+- release.yml: a tag v* builds the zip and attaches it to that tag's GitHub release.
+- Not checked by anyone yet: dropping a file on kron.exe on a real Windows desktop (the browser
+  opening, the wait for Enter). Ask the owner to try it.
+- Result files are written in binary mode so they are byte-identical on every system.
+
 What could come next (nothing is promised to the owner):
 - Generator Q limits and generator outages in the C++ engine, validated against MATPOWER with
   enforce_q_lims.
 - Fewer steps per outage (quasi-Newton on the base factors) or sparse-right-hand-side solves.
-- Windows build; pre-built binaries; a pip-installable wheel.
+- Signing kron.exe; ready-made programs for Linux and macOS; a pip-installable wheel.
 - N-2 with screening; the GPU study.
 
 ## Open items

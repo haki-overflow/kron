@@ -70,12 +70,20 @@ other two at 1e-8 pu. Method, every table and the differences between the tools:
 
 ## Try it in five minutes
 
-Needs a C++17 compiler, CMake and KLU (SuiteSparse).
+**On Windows, without building anything:** download `kron-windows-x64.zip` from the
+[latest release](https://github.com/haki-overflow/kron/releases/latest), unpack it, and drag a
+MATPOWER case file (the zip has `example-case118.m`) onto `kron.exe`. It runs the study, writes
+`<case>.n1.html` and `<case>.n1.csv` beside the case, and opens the report in your browser.
+`kron.exe` is one 1.4 MB file with nothing to install. It is not signed, so Windows asks once:
+"More info", then "Run anyway".
+
+**On Linux or macOS, from source.** Needs a C++17 compiler, CMake and KLU (SuiteSparse).
 
 ```
 sudo apt-get install -y g++ cmake libsuitesparse-dev      # macOS: brew install cmake suite-sparse
 cmake -S . -B build && cmake --build build -j
 ./build/kron n1 tests/data/case118.m                      # 186 outages
+./build/kron tests/data/case118.m                         # the quick way: report in the browser
 tools/get_cases.sh && ./build/kron n1 cases/case9241pegase.m --out n1.csv --report n1.html
 ```
 
@@ -83,7 +91,7 @@ Check it yourself:
 
 ```
 ctest --test-dir build                                    # C++ unit tests
-pip install -r requirements.txt && python -m pytest -q    # 147 tests: the program against
+pip install -r requirements.txt && python -m pytest -q    # 148 tests: the program against
                                                           # MATPOWER's stored answers
 pip install -r bench/requirements.txt && python bench/run.py     # the benchmark, about a minute
 ```
@@ -128,7 +136,7 @@ solver.py, n1.py, studies.py, gridcore.py, formats.py, model.py
                 the Python reference engine the C++ one was checked against
 tools/          MATPOWER on every outage (Octave), the comparison, the case downloader
 bench/          the benchmark against pandapower and lightsim2grid
-tests/          147 tests; MATPOWER's answers for the cases up to 300 buses
+tests/          148 tests; MATPOWER's answers for the cases up to 300 buses
 docs/           validation, benchmark, design, study guide
 ```
 
@@ -138,7 +146,8 @@ docs/           validation, benchmark, design, study guide
 - Generators hold their voltage without reactive-power limits in the C++ engine (the Python
   engine has them, not validated against MATPOWER).
 - Balanced, steady state. Reads MATPOWER case files only.
-- Built and tested on Linux and macOS; not tried on Windows.
+- Tested on Linux, macOS and Windows on every push. On Windows a file path with characters
+  outside the system's code page may not open.
 
 ## How this was written
 
@@ -152,4 +161,5 @@ the parts worth going deep on.
 ## License
 
 BSD 3-Clause, see [LICENSE](LICENSE). Kron links to KLU (SuiteSparse), which is under the
-LGPL 2.1 or later. The test cases come from MATPOWER; each file's header names its source.
+LGPL 2.1 or later; `kron.exe` contains it, and `tools/build_windows.sh` rebuilds the program
+with any other version of it. The test cases come from MATPOWER; each file's header names its source.
