@@ -20,7 +20,8 @@ has a solution, no voltage leaves its band, nothing overloads, and nobody loses 
 planning and operating rule everywhere, because single failures happen all the time. To answer it
 you run one load flow per branch: 16,049 of them for the 9,241-bus European test case.
 
-That is what Kron does, and only that: every branch out in turn, each answered exactly.
+That is what Kron does, and only that: every branch, and on request every generator, out in
+turn, each answered exactly.
 
 ## 2. The load flow, step by step
 
@@ -149,8 +150,11 @@ Three independent layers, each in the repository:
    first step, new factors throughout) must give the same voltages; so must 1, 2 and 4 threads,
    bit for bit.
 
+Generator outages are checked the same way: 2,729 of them, same verdicts, voltages within
+5.5e-11 per unit (docs/VALIDATION_GEN.md).
+
 What is *not* validated: generator reactive-power limits inside N-1 (the C++ engine does not
-model them), generator outages, anything dynamic.
+model them), anything dynamic.
 
 ## 6. How we know it is fast
 
@@ -210,8 +214,16 @@ network. I traced both. On the large cases they agree with Kron to 1e-8 or bette
 Close to linearly: 3.9 times faster on 4 cores for the largest case, because outages are
 independent and each thread has its own workspace.
 
+**What happens when a generator trips?**
+Its power is gone and the slack bus makes it up (no redispatch). If it was the last generator
+at its bus, that bus can no longer hold its voltage, so it changes from PV to PQ and gains an
+unknown. I solve those on a Jacobian with a slot for every bus, where anything held fixed is an
+identity row, so the bus type can change without rebuilding the matrix structure. If the slack
+bus loses its only generator, the first PV bus becomes the slack: that is MATPOWER's documented
+rule, although MATPOWER's own solver crashes in that case, which I found while validating.
+
 **What would you do next?**
-Generator reactive limits and generator outages inside N-1, N-2 with screening, and a study of
+Generator reactive limits inside N-1, redispatch after a generator outage, N-2 with screening, and a study of
 whether a GPU helps (sparse triangular solves are hard to speed up on a GPU, so I would measure
 before promising anything).
 

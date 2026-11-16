@@ -21,8 +21,9 @@ The name: Kron reduction, the classic network-reduction method.
    itself (docs/VALIDATION_N1.md for the Python engine, docs/VALIDATION_CPP.md for the C++ one).
 4. Done: the C++ engine and the program `kron`, built to docs/DESIGN.md; section 13 of that
    file records the gates and what differs from the plan. Threads included.
-5. Done since: only new violations are reported, an HTML report, kron.exe for Windows.
-   Not started: generator outages and Q limits in the C++ engine, N-2, the GPU study. See NOTES.md for the order
+5. Done since: only new violations are reported, an HTML report, kron.exe for Windows,
+   generator outages (docs/VALIDATION_GEN.md).
+   Not started: generator Q limits in the C++ engine, N-2, the GPU study. See NOTES.md for the order
    suggested; agree it with the owner first.
 
 Measured numbers: docs/BENCHMARK.md (made by `python bench/run.py --large --write`).

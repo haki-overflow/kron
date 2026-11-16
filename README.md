@@ -4,8 +4,8 @@
 
 Exact AC **N-1 contingency analysis** for power grids, in C++.
 
-Take each line or transformer out of a grid in turn, solve the AC load flow again, and report
-what breaks: low voltages, overloads, buses that lose supply. Every grid operator and planner
+Take each line, transformer or generator out of a grid in turn, solve the AC load flow again,
+and report what breaks: low voltages, overloads, buses that lose supply. Every grid operator and planner
 runs this study. Kron does it for **every** outage, on the full AC equations, checks every answer
 against MATPOWER, and does it fast.
 
@@ -39,7 +39,14 @@ the same buses cut off, or no solution) and the same voltages.
 | 9,241 buses | 16,049 | 1,665 | 16,039 | 10 | 1.3e-10 |
 
 Three outages leave nothing but the slack bus and are in neither column.
-Method and full table: [docs/VALIDATION_CPP.md](docs/VALIDATION_CPP.md). The cases up to 300
+Method and full table: [docs/VALIDATION_CPP.md](docs/VALIDATION_CPP.md).
+
+Generator outages (`--generators`) are checked the same way: all 2,729 of them on the same
+twelve cases have MATPOWER's verdict (2,719 solved by both, 10 by neither) and its voltages
+within 5.5e-11 pu. One outage per case needs a note, which
+[docs/VALIDATION_GEN.md](docs/VALIDATION_GEN.md) gives: when the reference bus loses its only
+generator MATPOWER's own solver stops with an error, so the reference applies MATPOWER's
+documented rule (the first PV bus becomes the reference) before solving. The cases up to 300
 buses are stored in the repository and checked again on every push.
 
 **2. Every outage is answered.** An outage that splits the grid is solved for the part that
@@ -82,7 +89,8 @@ MATPOWER case file (the zip has `example-case118.m`) onto `kron.exe`. It runs th
 ```
 sudo apt-get install -y g++ cmake libsuitesparse-dev      # macOS: brew install cmake suite-sparse
 cmake -S . -B build && cmake --build build -j
-./build/kron n1 tests/data/case118.m                      # 186 outages
+./build/kron n1 tests/data/case118.m                      # 186 branch outages
+./build/kron n1 tests/data/case118.m --generators         # and 54 generator outages
 ./build/kron tests/data/case118.m                         # the quick way: report in the browser
 tools/get_cases.sh && ./build/kron n1 cases/case9241pegase.m --out n1.csv --report n1.html
 ```
@@ -91,7 +99,7 @@ Check it yourself:
 
 ```
 ctest --test-dir build                                    # C++ unit tests
-pip install -r requirements.txt && python -m pytest -q    # 151 tests: the program against
+pip install -r requirements.txt && python -m pytest -q    # 162 tests: the program against
                                                           # MATPOWER's stored answers
 pip install -r bench/requirements.txt && python bench/run.py     # the benchmark, about a minute
 ```
@@ -119,6 +127,10 @@ Newton-Raphson on the full AC equations for every outage, stopped at a power mis
   does not already have, so a grid with one low bus does not make every outage look insecure.
 - **Bridges found once.** Tarjan's algorithm marks the branches whose outage cuts buses off,
   and which buses.
+- **Generator outages on a second pattern.** A bus that loses its last generator stops holding
+  its voltage, which adds an unknown. Those outages are solved on a Jacobian pattern with a slot
+  for every bus, where a held quantity is an identity row, so a bus can change type without a
+  new ordering.
 - **Threads.** Outages are independent; each thread has its own workspace. The output is
   identical, bit for bit, for any number of threads.
 
@@ -136,13 +148,14 @@ solver.py, n1.py, studies.py, gridcore.py, formats.py, model.py
                 the Python reference engine the C++ one was checked against
 tools/          MATPOWER on every outage (Octave), the comparison, the case downloader
 bench/          the benchmark against pandapower and lightsim2grid
-tests/          151 tests; MATPOWER's answers for the cases up to 300 buses
+tests/          162 tests; MATPOWER's answers for the cases up to 300 buses
 docs/           validation, benchmark, design, study guide
 ```
 
 ## Limits
 
-- Branch outages only: no generator outages, no N-2.
+- One element out at a time: no N-2.
+- A generator outage is not redispatched: the slack bus makes up the lost power.
 - Generators hold their voltage without reactive-power limits in the C++ engine (the Python
   engine has them, not validated against MATPOWER).
 - Balanced, steady state. Reads MATPOWER case files only.

@@ -117,7 +117,7 @@ The owner said "complete the project properly"; both open questions were taken a
 - Benchmark: `bench/run.py --large --write` now times the C++ engine too. One core per outage:
   0.59 / 1.4 / 6.1 ms at 1,354 / 2,869 / 9,241 buses against lightsim2grid's 1.1 / 2.8 / 13.0;
   slower on case300 (0.54 against 0.38 ms). Four cores: 9,241 buses in 24.7 s.
-- Tests: 151 (pytest) plus the C++ unit tests; CI builds the C++ and runs everything on Linux
+- Tests: 162 (pytest) plus the C++ unit tests; CI builds the C++ and runs everything on Linux
   and macOS, and runs the program's tests on Windows.
 - docs/DESIGN.md section 13 records the gates, what was added to the design and the weak
   points. docs/STUDY_GUIDE.md is the owner's guide with interview questions. `kron.py` is the
@@ -186,9 +186,27 @@ Audit, 2026-11-16 (the owner asked for a whole-codebase audit on the last day of
   thread), -I cpp/include -I /usr/include/suitesparse -I build/generated, link -lklu.
 - The plan handed to the owner is docs/ROADMAP.md.
 
+Generator outages, 2026-11-16 (roadmap task C1, asked for by the owner):
+- `kron n1 --generators`; on by default in the quick way. Engine: Options::generators,
+  N1Result::gen_outages, Engine::gen_outage. Case keeps the generators in service
+  (gen_bus, gen_p, gen_q, gen_v, gen_file_row). A second pattern PU with a slot for every bus;
+  Impl::solve_gen. The work-space routines read their pattern and schedule from the Work.
+- Reference: `WHAT=gen tools/matpower_n1.sh ...` writes <case>_gen.<part>.*; compare with
+  `python tools/validate_n1.py REF DATA --engine build/kron --generators --write [--store]`.
+  MATPOWER needs about 10 minutes on four cores for all twelve cases.
+- Result: 2,729 generator outages, same verdict as MATPOWER for each (10 solved by neither),
+  |V| within 5.5e-11 pu. docs/VALIDATION_GEN.md.
+- Found: MATPOWER 8.0's runpf stops with an index error when the reference bus has no
+  generator in service, although its bustypes() says the first PV bus takes over. The
+  reference script makes that change of types itself. Say so wherever the result is quoted.
+- kron.py with voltages=True used to take "the first *.vm.f64 file"; with generators there are
+  two, so it now reads both by name.
+- Tests: 162 (pytest); the generator answers for the cases up to 300 buses are stored as
+  tests/data/n1_matpower/<case>_gen.npz.
+
 What could come next (nothing is promised to the owner):
-- Generator Q limits and generator outages in the C++ engine, validated against MATPOWER with
-  enforce_q_lims.
+- Generator Q limits in the C++ engine, validated against MATPOWER with enforce_q_lims.
+- A low-rank route for generator outages that change a bus type (one row and one column).
 - Fewer steps per outage (quasi-Newton on the base factors) or sparse-right-hand-side solves.
 - Signing kron.exe; ready-made programs for Linux and macOS; a pip-installable wheel.
 - N-2 with screening; the GPU study.

@@ -54,8 +54,8 @@ AGENTS.md). Gate: GitHub shows "Cite this repository".
 
 ## C. Medium tasks (half a day each; a careful model, and read NOTES.md first)
 
-**C1. Generator outages.**
-Take each generator out in turn as well as each branch. A bus that loses its last generator
+**C1. Generator outages. DONE 2026-11-16** (`kron n1 --generators`, docs/VALIDATION_GEN.md).
+What was asked: take each generator out in turn as well as each branch. A bus that loses its last generator
 stops holding its voltage (PV becomes PQ), which changes which unknowns exist, so the low-rank
 trick needs the new unknown's row and column. Simplest correct way first: new factors for these
 outages (`--base-steps 0` path), optimise later. Gate: MATPOWER (tools/matpower_n1.m extended
@@ -119,6 +119,7 @@ Gate: a written go or no-go in docs/, with numbers.
 
 ## If you have one more session with a strong model today
 
-In this order: A1 to A3 yourself (they unblock everyone else), then C1 (generator outages: the
-most asked-for missing feature, and its gate is the existing MATPOWER harness), then B5.
+In this order: A1 to A3 yourself (they unblock everyone else), then C2 (generator reactive
+limits: the largest remaining gap in the model, and its gate is the existing MATPOWER
+harness), then B5. C1 is done.
 Everything in B can wait for any model.

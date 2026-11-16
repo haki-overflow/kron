@@ -289,7 +289,7 @@ updates, results), the rest in copies.
 - The triangular solves are bound by memory access. A real gain needs solves that exploit the
   sparsity of the right-hand side and of the part of the answer that is used, or fewer steps
   (a quasi-Newton update on top of the base factors); neither was tried.
-- Not in the engine: generator Q limits, generator outages, N-2.
+- Not in the engine: generator Q limits, redispatch after a generator outage, N-2.
 - No ready-made programs for Linux or macOS (they build from source in under a minute).
 
 **Added on 2026-11-16**
@@ -323,4 +323,32 @@ updates, results), the rest in copies.
   are identical on Linux, macOS and Windows.
 - *Known limits.* `kron.exe` is not signed (Windows asks once before running it). File paths
   go through the system code page, so a path with characters outside it may not open.
+
+**Generator outages (2026-11-16)**
+
+- *Meaning.* The generator's P and Q leave its bus's schedule; nothing is redispatched, so the
+  slack bus makes up the power. A bus whose last generator goes stops holding its voltage: PV
+  becomes PQ. If that bus is the slack and no other slack bus has a generator, the first PV bus
+  becomes the slack at its base-case angle. That is the rule of MATPOWER's `bustypes`.
+- *How.* A second Jacobian pattern, `build_jacobian_pattern(c, Y, true)`, has an angle and a
+  magnitude slot for every bus; what a solve holds fixed (a slack bus's two, a PV bus's
+  magnitude) is an identity row and column. A change of bus type is then a change of which
+  slots are fixed, on one pattern and one ordering. An outage that changes no type (another
+  generator remains at the bus, or the bus is PQ) changes only the schedule, so the base-case
+  factors are the exact Jacobian at the start and steps are taken with them; an outage that
+  changes a type is solved by Newton-Raphson, refactorising in the base pivot order. The
+  work-space routines (mismatch, Jacobian, update, Newton) take their pattern and schedule
+  from the work space, so branch and generator outages share them.
+- *Cost.* On top of the branch outages, one core: 510 generator outages of the 2,869-bus case
+  in about 2.2 s (4.4 ms each); 1,445 of the 9,241-bus case add about 7.4 s on four cores.
+  Slower per outage than a branch (about three refactorisations each): most generators are
+  alone at their bus, so most outages change a type. The low-rank route (unfixing one slot
+  changes one row and one column of the Jacobian) is not built.
+- *Checked.* docs/VALIDATION_GEN.md: all 2,729 generator outages of the twelve cases have
+  MATPOWER's verdict, |V| within 5.5e-11 pu. Where the reference bus loses its only generator
+  (one outage per case) MATPOWER's `runpf` stops with an error, so the reference script changes
+  the bus types by that rule itself before `runpf`: there MATPOWER confirms the numbers, not
+  the rule. There is no second implementation: the Python engine does branch outages only.
+- *Default.* Off for `kron n1` (the validation and benchmark of branch outages stay comparable),
+  on for the quick way `kron CASE.m`.
 
