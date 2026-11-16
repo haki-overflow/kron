@@ -46,6 +46,8 @@ cpp/include/kron/  case.hpp (the case, the MATPOWER reader), network.hpp (Ybus, 
                    engine.hpp (the load flow and N-1)
 cpp/src/           reader.cpp, network.cpp, lu.cpp, engine.cpp
 cpp/app/kron.cpp   the program: kron n1 | pf | dump | version
+cpp/app/report.html  the page of `kron n1 --report`, built into the program by CMake; after
+                   changing it, render it in a browser (light, dark, phone width) and look
 cpp/tests/         test_kron.cpp -> kron_tests (run by ctest)
 kron.py            thin Python wrapper around the program
 solver.py          the Python reference engine: ybus_sparse, newton_raphson, dc_loadflow,

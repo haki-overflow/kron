@@ -4,7 +4,7 @@ Kept up to date by the AI agent at the end of each step and before a long sessio
 compacted, so that a new session (or the owner) can pick the work up from this file alone.
 Read with AGENTS.md (the aim, the plan, the rules).
 
-Last updated: 2026-11-15.
+Last updated: 2026-11-16.
 
 ## The repositories
 
@@ -117,7 +117,7 @@ The owner said "complete the project properly"; both open questions were taken a
 - Benchmark: `bench/run.py --large --write` now times the C++ engine too. One core per outage:
   0.59 / 1.4 / 6.1 ms at 1,354 / 2,869 / 9,241 buses against lightsim2grid's 1.1 / 2.8 / 13.0;
   slower on case300 (0.54 against 0.38 ms). Four cores: 9,241 buses in 24.7 s.
-- Tests: 142 (pytest) plus the C++ unit tests; CI builds the C++ and runs everything on Linux
+- Tests: 147 (pytest) plus the C++ unit tests; CI builds the C++ and runs everything on Linux
   and macOS.
 - docs/DESIGN.md section 13 records the gates, what was added to the design and the weak
   points. docs/STUDY_GUIDE.md is the owner's guide with interview questions. `kron.py` is the
@@ -134,8 +134,24 @@ Learned on the way:
 - KLU's solve is not safe on factors shared between threads (its workspace is inside them).
 - pandas.read_csv needs float_precision="round_trip" to read back %.17g exactly.
 
+Second pass, 2026-11-16 (the owner asked to fix problems and improve, then for a UI):
+- Fixed: outages without a solution cost about 40 factorisations each. Now a Newton run whose
+  best mismatch has not improved by a tenth in 8 steps is given up (Options::patience) and a
+  flat start refactors in its own pivot order after the first step. case300: 0.54 -> 0.24 ms
+  per outage. All 26,349 verdicts still match MATPOWER.
+- Fixed: a duplicated bus number and a NaN in the data gave misleading messages; every data
+  error printed the usage text; a test ended in `or True`; the README said "50 to 500 times
+  faster than pandapower" (true range in the last run: 16 to 470).
+- Added: new_violations and new_overloads per outage (those the base case does not have).
+- Added: the HTML report, `kron n1 --report FILE.html` (cpp/app/report.html, embedded by
+  CMake; checked in a headless browser in light, dark and phone width). docs/report.png is its
+  screenshot for the README.
+- Tried 19 broken or unusual case files against the program: no crash.
+- Benchmark re-run (docs/BENCHMARK.md): one core per outage 0.52 / 1.4 / 5.3 ms at 1,354 /
+  2,869 / 9,241 buses against lightsim2grid's 1.1 / 2.7 / 11.7; case300 0.24 against 0.22;
+  9,241 buses on four cores 21.6 s.
+
 What could come next (nothing is promised to the owner):
-- A sound early exit for outages without a solution (they cost about 40 factorisations each).
 - Generator Q limits and generator outages in the C++ engine, validated against MATPOWER with
   enforce_q_lims.
 - Fewer steps per outage (quasi-Newton on the base factors) or sparse-right-hand-side solves.

@@ -102,6 +102,9 @@ Kron's ideas, in order of how much they save:
 7. **Several cores.** Outages do not depend on each other, so each core takes its share. The
    answers are identical for any number of threads.
 
+8. **Giving up at the right time.** A Newton run that is converging improves at nearly every
+   step. One that has not improved for 8 steps is wandering, and is stopped.
+
 The exactness never depends on these tricks: every outage is accepted only when the *full* AC
 mismatch is below the tolerance. The tricks change the path, not the destination.
 
@@ -154,9 +157,9 @@ model them), generator outages, anything dynamic.
 `bench/run.py` gives pandapower, lightsim2grid and Kron the same network and times a full N-1.
 The numbers are in docs/BENCHMARK.md. Things to say plainly:
 
-- lightsim2grid is the serious competitor (C++, same KLU). Kron is faster per outage on the
-  large cases and answers every outage; on the 300-bus case Kron is slower, because 19 outages
-  with no solution are retried from a flat start.
+- lightsim2grid is the serious competitor (C++, same KLU). Kron is about twice as fast per
+  outage on the large cases and answers every outage; on the 300-bus case the two are level,
+  because 19 outages with no solution are retried from a flat start before Kron gives up.
 - The measurements are from a shared 4-core cloud machine and move by 10 to 20 % between runs.
 - The comparison is one core against one core; the multi-core time is Kron's alone.
 
@@ -213,8 +216,17 @@ whether a GPU helps (sparse triangular solves are hard to speed up on a GPU, so 
 before promising anything).
 
 **Where is it slow or weak?**
-Outages without a solution are expensive (it tries twice before giving up). The triangular
-solves are memory-bound and are now half the time. It reads only MATPOWER files.
+Outages without a solution are the expensive ones: it tries from the base case, then from a
+flat start. I cut that cost by stopping a run that has made no progress for 8 steps, after
+looking at the traces of every such outage, and re-checked every verdict against MATPOWER. The
+triangular solves are memory-bound and are now half the time. It reads only MATPOWER files.
+
+**What does an engineer see?**
+A summary in the terminal, a CSV with one row per outage, and with `--report` a page for the
+browser: how many outages are fine, add a violation, split the grid or have no solution; the
+worst ones ranked; and a table to search. It counts only *new* violations, the ones the base
+case does not already have, because a grid that starts with one low bus would otherwise make
+every outage look bad.
 
 **You used AI to write it. What did you do?**
 I chose the problem, the scope and the trade-offs, and I insisted on evidence: every claim has a

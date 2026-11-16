@@ -227,9 +227,9 @@ The owner agreed to both open questions: the tolerance is 1e-10 pu and KLU is th
 |---|---|---|
 | M0 | Reader identical to Python's; base case within 1e-9 pu of MATPOWER | Passed: tables identical on the 8 stored cases (tests/test_cpp.py); base case within 2e-12 pu on 12 cases |
 | M1 | Same verdict as MATPOWER on all 26,349 outages; \|V\| within 1e-8 pu | Passed: same verdict on every outage, \|V\| within 1.4e-10 pu (docs/VALIDATION_CPP.md) |
-| M2 | T1: at or below lightsim2grid per outage on the three large cases. T2: half its time | T1 passed. T2: 0.59 / 1.4 / 6.1 ms against 1.1 / 2.8 / 13.0 ms, so 0.54, 0.50 and 0.47 of its time: met on the largest case, just missed on the other two. Slower than lightsim2grid on case300 (0.54 against 0.38 ms) |
-| M3 | Identical output for 1, 2 and 4 threads; T3: 9,241 buses under 60 s on 4 cores | Passed: byte-identical files (tests/test_cpp.py); 24.7 s, 4.0 times the one-core speed |
-| M4 | Wrapper, benchmark column, README, 5-minute path | Done for Linux and macOS, built from source. No pre-built binaries, and Windows was not tried |
+| M2 | T1: at or below lightsim2grid per outage on the three large cases. T2: half its time | T1 passed. T2: 0.52 / 1.4 / 5.3 ms against 1.1 / 2.7 / 11.7 ms, so 0.47, 0.52 and 0.45 of its time: met on two of the three, just missed on the 2,869-bus case. Level with lightsim2grid on case300 (0.24 against 0.22 ms) |
+| M3 | Identical output for 1, 2 and 4 threads; T3: 9,241 buses under 60 s on 4 cores | Passed: byte-identical files (tests/test_cpp.py); 21.6 s, 4.0 times the one-core speed |
+| M4 | Wrapper, benchmark column, README, 5-minute path | Done for Linux and macOS, built from source, with an HTML report (`--report`). No pre-built binaries, and Windows was not tried |
 | M5 | Own sparse LU | Not done as planned; see "own solves" below |
 
 Numbers: docs/BENCHMARK.md (one run of `bench/run.py --large` on a shared 4-core machine; they
@@ -276,12 +276,30 @@ updates, results), the rest in copies.
 
 **Known weak points**
 
-- An outage without a solution costs about 40 factorisations (10 warm steps, then 30 from a
-  flat start with pivoting). On case300 the 19 such outages make 85 % of all factorisations.
-  A sound early exit for a diverging Newton iteration would fix that; none is in, because it
-  must not change a verdict.
+- An outage without a solution is still the most expensive kind. At first each cost about 40
+  factorisations (10 warm steps, then 30 from a flat start with pivoting), and on case300 the
+  19 such outages made 85 % of all factorisations. Since 2026-11-16 a Newton run whose best
+  mismatch has not improved by a tenth in 8 steps is given up, and a flat start keeps its pivot
+  order after the first step: case300 went from 2.2 to 1.3 factorisations per outage and from
+  0.54 to 0.24 ms. The traces behind the rule: every run that converges from a flat start
+  improves at nearly every step and is done within 10; the ones without a solution wander for
+  all 30. It is a rule of thumb, not a proof, so it is checked the only way that counts: every
+  verdict still matches MATPOWER on all 26,349 outages. MATPOWER's own default gives up after
+  10 steps.
 - The triangular solves are bound by memory access. A real gain needs solves that exploit the
   sparsity of the right-hand side and of the part of the answer that is used, or fewer steps
   (a quasi-Newton update on top of the base factors); neither was tried.
 - Not in the engine: generator Q limits, generator outages, N-2.
+
+**Added on 2026-11-16**
+
+- *New violations.* Each outage reports the buses outside the voltage limits and the branches
+  above their rating that are not so in the base case; the summary, the ranking and the report
+  use those. A base case with one low bus no longer makes every outage look insecure.
+- *The report.* `kron n1 --report FILE.html` writes one self-contained page (cpp/app/report.html,
+  built into the program as a string by CMake, the results put in as JSON): the split of the
+  outcomes, the worst outages by load lost, new violations and new overloads, and a table of
+  every outage to filter, search and sort. No server and nothing to install.
+- *Messages.* A bus number that appears twice and a value that is not a finite number are named
+  as such; the usage text is shown only for a wrong command line.
 

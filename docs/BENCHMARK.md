@@ -14,30 +14,25 @@ Machine: Intel(R) Xeon(R) Processor @ 2.10GHz, 4 cores, Linux; Python 3.13.16, n
 
 | Case | Buses | Outages | Kron (C++), 4 cores | Kron (C++), 1 core | lightsim2grid, 1 core | pandapower, 1 core | Kron (Python), 1 core |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| case118 | 118 | 186 | 0.00 s | 0.01 s | 0.01 s | 4.71 s | 0.23 s |
-| case300 | 300 | 411 | 0.08 s | 0.22 s | 0.16 s | 11.36 s (est.) | 1.08 s |
-| case1354pegase | 1,354 | 1,991 | 0.34 s | 1.17 s | 2.17 s | 56.78 s (est.) | 9.62 s |
-| case2869pegase | 2,869 | 4,582 | 1.73 s | 6.49 s | 13.01 s | 3.5 min (est.) | 41.09 s |
-| case9241pegase | 9,241 | 16,049 | 24.71 s | 98.07 s | 3.5 min | 21.7 min (est.) | 9.3 min |
+| case118 | 118 | 186 | 0.00 s | 0.01 s | 0.02 s | 4.37 s | 0.22 s |
+| case300 | 300 | 411 | 0.03 s | 0.10 s | 0.09 s | 10.06 s (est.) | 1.13 s |
+| case1354pegase | 1,354 | 1,991 | 0.28 s | 1.03 s | 2.23 s | 56.91 s (est.) | 7.85 s |
+| case2869pegase | 2,869 | 4,582 | 1.71 s | 6.38 s | 12.32 s | 3.0 min (est.) | 35.80 s |
+| case9241pegase | 9,241 | 16,049 | 21.60 s | 85.36 s | 3.1 min | 23.0 min (est.) | 7.9 min |
 
 Per outage, one core:
 
 | Case | Kron (C++) | lightsim2grid | pandapower | Kron (Python) | Kron (C++) against lightsim2grid |
 |---|---:|---:|---:|---:|---:|
-| case118 | 0.05 ms | 0.06 ms | 25.3 ms | 1.2 ms | 1.2x faster |
-| case300 | 0.54 ms | 0.38 ms | 27.6 ms | 2.6 ms | 1.4x slower |
-| case1354pegase | 0.59 ms | 1.1 ms | 28.5 ms | 4.8 ms | 1.9x faster |
-| case2869pegase | 1.4 ms | 2.8 ms | 45.6 ms | 9.0 ms | 2.0x faster |
-| case9241pegase | 6.1 ms | 13.0 ms | 81.0 ms | 34.9 ms | 2.1x faster |
+| case118 | 0.05 ms | 0.10 ms | 23.5 ms | 1.2 ms | 1.8x faster |
+| case300 | 0.24 ms | 0.22 ms | 24.5 ms | 2.7 ms | 1.1x slower |
+| case1354pegase | 0.52 ms | 1.1 ms | 28.6 ms | 3.9 ms | 2.2x faster |
+| case2869pegase | 1.4 ms | 2.7 ms | 39.0 ms | 7.8 ms | 1.9x faster |
+| case9241pegase | 5.3 ms | 11.7 ms | 86.1 ms | 29.4 ms | 2.2x faster |
 
 (est.): pandapower ran a random sample of 200 outages; its total is scaled up from that. Run with `--full` to time every outage.
 
 Timings on a shared cloud machine move by 10 to 20 % from run to run.
-
-Where Kron (C++) is slower per outage (case300): 19 of its 411 outages have no load-flow
-solution. Before saying so Kron tries each again from a flat start, 30 Newton steps with
-new factors every step, and those 19 outages make 85 % of all its factorisations on this
-case. lightsim2grid returns nothing for them, nor for the 86 outages that split the grid.
 
 ## Outages answered
 
@@ -93,11 +88,11 @@ files: docs/VALIDATION_CPP.md.
 
 | Case | Kron (Python) | pandapower | lightsim2grid |
 |---|---:|---:|---:|
-| case118 | 8.3 ms | 30.9 ms | 0.12 ms |
-| case300 | 8.8 ms | 25.9 ms | 0.30 ms |
-| case1354pegase | 28.6 ms | 38.9 ms | 3.0 ms |
-| case2869pegase | 79.0 ms | 41.1 ms | 5.1 ms |
-| case9241pegase | 255.1 ms | 97.7 ms | 23.9 ms |
+| case118 | 7.3 ms | 30.1 ms | 0.12 ms |
+| case300 | 9.0 ms | 24.0 ms | 0.29 ms |
+| case1354pegase | 26.5 ms | 29.6 ms | 2.5 ms |
+| case2869pegase | 56.2 ms | 38.5 ms | 6.1 ms |
+| case9241pegase | 253.8 ms | 93.0 ms | 23.9 ms |
 
 pandapower's time includes turning its network tables into matrices on every call,
 which is what a user of `runpp` pays. `kron pf` is not timed here: starting the program

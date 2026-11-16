@@ -1,5 +1,6 @@
 // kron: exact AC N-1 contingency analysis on a MATPOWER case.
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include "kron/engine.hpp"
+#include "report_template.hpp"
 
 using namespace kron;
 
@@ -26,6 +28,8 @@ const char* kUsage =
     "      --tol X                stop at this power mismatch, pu (default 1e-10)\n"
     "      --vmin X --vmax X      voltage limits, pu (default 0.95 and 1.10)\n"
     "      --out FILE.csv         one row per outage\n"
+    "      --report FILE.html     a page to open in a browser: what happens for every outage,\n"
+    "                             the worst ones, a table to search and sort\n"
     "      --voltages DIR         |V| of every bus for every outage, as raw float64, with the\n"
     "                             base case first (the layout tools/validate_n1.py reads)\n"
     "      --base-steps N         steps taken with the base-case factors before new ones are\n"
@@ -41,7 +45,7 @@ struct UsageError : std::runtime_error {
 };
 
 struct Args {
-  std::string cmd, file, out, voltages;
+  std::string cmd, file, out, voltages, report;
   Options opt;
   int top = 10;
 };
@@ -72,6 +76,7 @@ Args parse(int argc, char** argv) {
     else if (s == "--top") a.top = static_cast<int>(number());
     else if (s == "--out") a.out = value();
     else if (s == "--voltages") a.voltages = value();
+    else if (s == "--report") a.report = value();
     else if (!s.empty() && s[0] == '-') throw UsageError("Unknown option " + s + ".");
     else if (a.file.empty()) a.file = s;
     else throw UsageError("Only one case file can be given.");
@@ -136,6 +141,57 @@ void write_csv(const std::string& path, const Case& c, const N1Result& r) {
                    c.num[o.min_v_bus], o.loss_mw, o.overloads, o.lost_load_mw, o.n_cut, o.steps,
                    o.factorizations, o.new_violations, o.new_overloads);
   }
+  std::fclose(f);
+}
+
+// The report: the page of cpp/app/report.html with the results put in as JSON.
+void write_report(const std::string& path, const Case& c, const Engine& eng, const N1Result& r,
+                  const Args& a) {
+  const std::string page = kReportTemplate, mark = "/*KRON_DATA*/null";
+  size_t at = page.find(mark);
+  if (at == std::string::npos) throw std::runtime_error("The report page has no place for the data.");
+  std::string name;
+  for (char ch : c.name)                               // letters, digits, _ . - only: safe in a page
+    name += (std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '.' || ch == '-') ? ch : '_';
+  const LoadFlow& b = eng.base();
+  std::string j;
+  char buf[256];
+  auto add = [&](const char* fmt, auto... v) { std::snprintf(buf, sizeof buf, fmt, v...); j += buf; };
+  add("{\"case\":\"%s\",\"version\":\"%s\",\"buses\":%d,\"threads\":%d,\"seconds\":%.4g,", name.c_str(),
+      KRON_VERSION, c.n_bus, std::max(1, a.opt.threads), r.run_seconds);
+  add("\"tol\":%g,\"vmin\":%g,\"vmax\":%g,", a.opt.tol, a.opt.vmin, a.opt.vmax);
+  add("\"base\":{\"min_v\":%.6f,\"min_v_bus\":%d,\"violations\":%d,\"overloads\":%d,\"loss_mw\":%.4f},",
+      b.min_v, c.num[b.min_v_bus], b.violations, b.overloads, b.loss_mw);
+  auto column = [&](const char* key, auto value, const char* fmt) {
+    j += "\"";
+    j += key;
+    j += "\":[";
+    for (size_t q = 0; q < r.outages.size(); ++q) {
+      if (q) j += ',';
+      add(fmt, value(r.outages[q]));
+    }
+    j += "]";
+  };
+  auto solved = [](const Outage& o) { return o.status != Status::NoSolution; };
+  column("row", [&](const Outage& o) { return c.file_row[o.branch]; }, "%d"); j += ',';
+  column("from", [&](const Outage& o) { return c.num[c.from[o.branch]]; }, "%d"); j += ',';
+  column("to", [&](const Outage& o) { return c.num[c.to[o.branch]]; }, "%d"); j += ',';
+  column("status", [&](const Outage& o) { return static_cast<int>(o.status); }, "%d"); j += ',';
+  column("viol", [&](const Outage& o) { return o.violations; }, "%d"); j += ',';
+  column("new_viol", [&](const Outage& o) { return o.new_violations; }, "%d"); j += ',';
+  column("over", [&](const Outage& o) { return o.overloads; }, "%d"); j += ',';
+  column("new_over", [&](const Outage& o) { return o.new_overloads; }, "%d"); j += ',';
+  column("min_v", [&](const Outage& o) { return solved(o) ? o.min_v : 0.0; }, "%.5f"); j += ',';
+  column("min_v_bus", [&](const Outage& o) { return solved(o) ? c.num[o.min_v_bus] : 0; }, "%d"); j += ',';
+  column("loss", [&](const Outage& o) { return solved(o) ? o.loss_mw : 0.0; }, "%.2f"); j += ',';
+  column("lost", [&](const Outage& o) { return o.lost_load_mw; }, "%.2f"); j += ',';
+  column("cut", [&](const Outage& o) { return o.n_cut; }, "%d");
+  j += "}";
+  std::FILE* f = std::fopen(path.c_str(), "w");
+  if (!f) throw std::runtime_error("Cannot write " + path + ".");
+  std::fwrite(page.data(), 1, at, f);
+  std::fwrite(j.data(), 1, j.size(), f);
+  std::fwrite(page.data() + at + mark.size(), 1, page.size() - at - mark.size(), f);
   std::fclose(f);
 }
 
@@ -226,6 +282,7 @@ int cmd_n1(const Case& c, Args a) {
               total ? double(steps) / total : 0.0, total ? double(facts) / total : 0.0, flat);
   if (!a.out.empty()) write_csv(a.out, c, r), std::printf("results: %s\n", a.out.c_str());
   if (!a.voltages.empty()) write_voltages(a.voltages, c, eng, r);
+  if (!a.report.empty()) write_report(a.report, c, eng, r, a), std::printf("report:  %s\n", a.report.c_str());
   return 0;
 }
 

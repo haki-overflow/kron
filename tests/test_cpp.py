@@ -179,3 +179,22 @@ def test_an_outage_without_a_solution_is_given_up_early():
     per_outage = float(work.split(" and ")[1].split()[0])        # new factorisations per outage
     assert "no load-flow solution           19" in out.stdout
     assert per_outage < 1.6                                      # 2.2 before the stall test
+
+
+def test_the_report_page_carries_the_results(tmp_path):
+    import json
+    import re
+    page = tmp_path / "report.html"
+    out = run("n1", DATA / "case300.m", "--report", page, "--out", tmp_path / "r.csv", "--top", 0)
+    assert out.returncode == 0, out.stderr
+    html = page.read_text()
+    assert "/*KRON_DATA*/" not in html and html.startswith("<!doctype html>")
+    data = json.loads(re.search(r"const D = (\{.*?\});\n", html, re.S).group(1))
+    table = pd.read_csv(tmp_path / "r.csv")
+    assert data["case"] == "case300" and data["buses"] == 300 and len(data["row"]) == len(table) == 411
+    codes = {"OK": 0, "ISLANDED": 1, "NO SOLUTION": 2}
+    assert data["status"] == [codes[x] for x in table["status"]]
+    solved = (table["status"] != "NO SOLUTION").to_numpy()
+    assert np.array_equal(np.array(data["new_viol"])[solved], table["new_violations"].to_numpy(float)[solved])
+    assert np.allclose(np.array(data["lost"])[solved], table["lost_load_mw"].to_numpy(float)[solved], atol=0.01)
+    assert data["row"] == list(table["branch_row"])

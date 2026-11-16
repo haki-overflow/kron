@@ -29,7 +29,7 @@ def program():
                             "cmake --build build -j   (or set KRON_BIN to its path)")
 
 
-def n1(case, threads=None, tol=1e-10, vmin=0.95, vmax=1.10, voltages=False):
+def n1(case, threads=None, tol=1e-10, vmin=0.95, vmax=1.10, voltages=False, report=None):
     """Exact AC N-1 on a MATPOWER case file: every branch out in turn.
 
     Returns a table with one row per outage: branch_row (the row in the file's branch matrix,
@@ -39,6 +39,7 @@ def n1(case, threads=None, tol=1e-10, vmin=0.95, vmax=1.10, voltages=False):
     not already have).
     With voltages=True also returns |V| (pu) as an array, outages x buses in file order, NaN
     where a bus is cut off or the outage has no solution.
+    report: a path; the HTML report (a page to open in a browser) is written there.
     Raises RuntimeError with the program's message when the case cannot be solved as given."""
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "n1.csv"
@@ -48,6 +49,8 @@ def n1(case, threads=None, tol=1e-10, vmin=0.95, vmax=1.10, voltages=False):
             cmd += ["--threads", str(int(threads))]
         if voltages:
             cmd += ["--voltages", tmp]
+        if report:
+            cmd += ["--report", str(report)]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode:
             raise RuntimeError(r.stderr.strip().splitlines()[0] if r.stderr.strip() else "kron failed")

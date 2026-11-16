@@ -10,16 +10,18 @@ runs this study. Kron does it for **every** outage, on the full AC equations, ch
 against MATPOWER, and does it fast.
 
 ```
-$ kron n1 cases/case9241pegase.m
+$ kron n1 cases/case9241pegase.m --report n1.html
 case9241pegase: 9241 buses, 16049 branches in service, 17036 unknowns
 N-1: 16049 outages
   solved, grid intact          14374
   solved, grid split            1665   (the part still supplied is solved)
   no load-flow solution           10
-time: base case and set-up 0.14 s, N-1 24.7 s on 4 thread(s)
+time: base case and set-up 0.14 s, N-1 21.6 s on 4 thread(s)
 ```
 
-(Output abridged.)
+(Output abridged.) Add `--report n1.html` for a page to open in a browser:
+
+![The report: outcomes of all 1,991 outages of the 1,354-bus case, the worst ones ranked, and a table to search and sort](docs/report.png)
 
 ## Three claims, each with its proof
 
@@ -49,16 +51,17 @@ returns nothing for the outages that split the grid: 1,675 of 16,049 on the larg
 
 | Case | Outages | Kron, 4 cores | Kron, 1 core | lightsim2grid, 1 core | pandapower, 1 core |
 |---|---:|---:|---:|---:|---:|
-| 118 buses | 186 | under 0.01 s | 0.01 s | 0.01 s | 4.7 s |
-| 300 buses | 411 | 0.08 s | 0.22 s | 0.16 s | 11 s |
-| 1,354 buses | 1,991 | 0.34 s | 1.2 s | 2.2 s | 57 s |
-| 2,869 buses | 4,582 | 1.7 s | 6.5 s | 13 s | 3.5 min |
-| 9,241 buses | 16,049 | 25 s | 98 s | 3.5 min | 22 min |
+| 118 buses | 186 | under 0.01 s | 0.01 s | 0.02 s | 4.4 s |
+| 300 buses | 411 | 0.03 s | 0.10 s | 0.09 s | 10 s |
+| 1,354 buses | 1,991 | 0.28 s | 1.0 s | 2.2 s | 57 s |
+| 2,869 buses | 4,582 | 1.7 s | 6.4 s | 12 s | 3.0 min |
+| 9,241 buses | 16,049 | 22 s | 85 s | 3.1 min | 23 min |
 
 One core against one core, Kron is about twice as fast as lightsim2grid on the three large
-cases and 50 to 500 times faster than pandapower. It is **slower** than lightsim2grid on the
-300-bus case (0.54 ms against 0.38 ms per outage): 19 of its outages have no solution, and Kron
-tries each again from a flat start before saying so.
+cases (0.52 / 1.4 / 5.3 ms per outage against 1.1 / 2.7 / 11.7 ms) and 16 to 470 times faster
+than pandapower, the lead shrinking as the grid grows. On the 300-bus case it is level with
+lightsim2grid, a little **slower** in this run (0.24 ms against 0.22 ms): 19 of its outages
+have no solution, and Kron tries each again from a flat start before saying so.
 
 pandapower's times above 118 buses are scaled up from 200 sampled outages. Timings on this
 shared machine move by 10 to 20 % between runs. Kron stops at a power mismatch of 1e-10 pu, the
@@ -73,14 +76,14 @@ Needs a C++17 compiler, CMake and KLU (SuiteSparse).
 sudo apt-get install -y g++ cmake libsuitesparse-dev      # macOS: brew install cmake suite-sparse
 cmake -S . -B build && cmake --build build -j
 ./build/kron n1 tests/data/case118.m                      # 186 outages
-tools/get_cases.sh && ./build/kron n1 cases/case9241pegase.m --out n1.csv
+tools/get_cases.sh && ./build/kron n1 cases/case9241pegase.m --out n1.csv --report n1.html
 ```
 
 Check it yourself:
 
 ```
 ctest --test-dir build                                    # C++ unit tests
-pip install -r requirements.txt && python -m pytest -q    # 142 tests: the program against
+pip install -r requirements.txt && python -m pytest -q    # 147 tests: the program against
                                                           # MATPOWER's stored answers
 pip install -r bench/requirements.txt && python bench/run.py     # the benchmark, about a minute
 ```
@@ -102,7 +105,10 @@ Newton-Raphson on the full AC equations for every outage, stopped at a power mis
 - **The first step is free.** At the base-case solution only the two ends of the lost branch
   have a mismatch, so the first correction needs no solve at all.
 - **New factors only when needed.** If those steps converge slowly Kron refactorises; if that
-  fails it starts flat; if that fails the outage has no solution.
+  fails it starts flat; if that fails the outage has no solution. A run that has stopped making
+  progress is given up early.
+- **Only new problems count.** Each outage reports the violations and overloads the base case
+  does not already have, so a grid with one low bus does not make every outage look insecure.
 - **Bridges found once.** Tarjan's algorithm marks the branches whose outage cuts buses off,
   and which buses.
 - **Threads.** Outages are independent; each thread has its own workspace. The output is
@@ -116,13 +122,13 @@ A plain-language walk through the method: [docs/STUDY_GUIDE.md](docs/STUDY_GUIDE
 
 ```
 cpp/            the engine: reader, Ybus and Jacobian patterns, bridges, LU wrapper, N-1,
-                the command-line program, unit tests
+                the command-line program and its HTML report, unit tests
 kron.py         a thin Python wrapper around the program
 solver.py, n1.py, studies.py, gridcore.py, formats.py, model.py
                 the Python reference engine the C++ one was checked against
 tools/          MATPOWER on every outage (Octave), the comparison, the case downloader
 bench/          the benchmark against pandapower and lightsim2grid
-tests/          142 tests; MATPOWER's answers for the cases up to 300 buses
+tests/          147 tests; MATPOWER's answers for the cases up to 300 buses
 docs/           validation, benchmark, design, study guide
 ```
 
