@@ -137,8 +137,39 @@ static void test_tiny_n1() {
   for (int i = 0; i < 4; ++i) CHECK(v[i] == r.vm[5 * 5 + i]);
 }
 
+// Generator outages on the tiny case: one generator in service at the slack bus 10 and one at
+// the PV bus 20.
+static void test_generator_outages() {
+  Case c = read_matpower(kTiny);
+  CHECK(c.n_gen == 2 && c.gen_bus[0] == 0 && c.gen_bus[1] == 1 && c.gen_file_row[1] == 2);
+  Options o;
+  o.generators = true;
+  o.keep_voltages = true;
+  Engine e(c, o);
+  N1Result r = e.run();
+  CHECK(r.outages.size() == 6 && r.gen_outages.size() == 2);
+  const double* slack_out = r.gen_vm.data();          // the slack loses its generator
+  const double* pv_out = r.gen_vm.data() + 5;         // bus 20 loses its generator
+  CHECK(r.gen_outages[0].status == Status::Solved && r.gen_outages[1].status == Status::Solved);
+  // bus 20 takes over as slack and holds 1.01; bus 10 is a PQ bus now and no longer at 1.03
+  CHECK(std::fabs(slack_out[1] - 1.01) < 1e-12 && std::fabs(slack_out[0] - 1.03) > 1e-4);
+  // bus 20 without its generator is a PQ bus: no longer at 1.01; the slack still holds 1.03
+  CHECK(std::fabs(pv_out[0] - 1.03) < 1e-12 && std::fabs(pv_out[1] - 1.01) > 1e-4);
+  std::vector<double> v;
+  Outage one = e.gen_outage(1, &v);
+  CHECK(one.status == Status::Solved && one.gen == 1 && one.branch == -1);
+  for (int i = 0; i < 5; ++i) CHECK(v[i] == pv_out[i]);
+  // branch outages are the same with or without generator outages
+  Options plain;
+  plain.keep_voltages = true;
+  N1Result b = Engine(c, plain).run();
+  CHECK(b.vm.size() == r.vm.size());
+  for (size_t i = 0; i < b.vm.size(); ++i) CHECK((std::isnan(b.vm[i]) && std::isnan(r.vm[i])) || b.vm[i] == r.vm[i]);
+}
+
 int main(int argc, char** argv) {
   test_reader();
+  test_generator_outages();
   test_ybus_and_bridges();
   test_dense_solve();
   test_tiny_n1();

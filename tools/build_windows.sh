@@ -32,8 +32,8 @@ The quick way
 -------------
 Drag a MATPOWER case file (for example example-case118.m) onto kron.exe.
 
-Kron runs the study, writes two files beside the case and opens the first in
-your browser:
+Kron runs the study (every line, transformer and generator out in turn),
+writes two files beside the case and opens the first in your browser:
 
     <case>.n1.html   the report: what happens for every outage, the worst ones,
                      and a table to search and sort

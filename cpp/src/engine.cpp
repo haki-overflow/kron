@@ -45,23 +45,30 @@ struct Work {
   std::vector<cplx> Yd, Vc, E, I;
   std::vector<double> V, f, y, Jx, Z, D, G, K, cvec;   // E: e^{j angle} per bus; V: |V|
   std::vector<char> fixed, mark;  // per slot / per bus
+  std::vector<char> dark;         // per bus: cut off from every slack bus in this outage
   std::vector<int> fixed_slots, loc, M, buses;
   int m = 0;
+  const JacPattern& P;            // the unknowns this work space solves for
+  std::vector<cplx> S0;           // scheduled injection per bus (a generator outage changes one)
 
-  Work(const Symbolic& s, int n, int N, size_t nnzY, size_t nnzJ, int low_rank)
-      : base(s), cur(s), fresh(s), Yd(nnzY), Vc(n), E(n), I(n), V(n), f(N), y(N),
-        Jx(nnzJ), Z(static_cast<size_t>(low_rank) * N), fixed(N, 0), mark(n, 0), loc(N, -1) {}
+  Work(const Symbolic& s, const JacPattern& pattern, int n, size_t nnzY, int low_rank)
+      : base(s), cur(s), fresh(s), Yd(nnzY), Vc(n), E(n), I(n), V(n), f(pattern.N), y(pattern.N),
+        Jx(pattern.Ai.size()), Z(static_cast<size_t>(low_rank) * pattern.N), fixed(pattern.N, 0),
+        mark(n, 0), dark(n, 0), loc(pattern.N, -1), P(pattern) {}
 };
 
 struct Engine::Impl {
   const Case c;                    // a copy: the caller's case may go away
   Options opt;
   Ybus Y;
-  JacPattern P;
+  JacPattern P;                    // branch outages: slots only for the unknowns of the base case
+  JacPattern PU;                   // generator outages: a slot for every bus (types change)
   CutSets cuts;
-  std::unique_ptr<Symbolic> sym;
+  std::unique_ptr<Symbolic> sym, symU;
   std::vector<cplx> S0;
-  std::vector<double> V0, Vb, J0x;
+  std::vector<double> V0, Vb, J0x, J0Ux;
+  std::vector<int> fixedU;         // the slots of PU held fixed in the base case
+  int first_pv = -1, slacks_with_gen = 0;
   std::vector<cplx> E0, Eb;        // e^{j angle} per bus at a flat start and in the base case
   std::vector<int> on_rows;
   std::vector<char> base_viol, base_over;   // per bus / branch: outside its limit in the base case
@@ -69,12 +76,23 @@ struct Engine::Impl {
 
   Impl(const Case& cs, const Options& o) : c(cs), opt(o) {}
 
-  std::unique_ptr<Work> make_work(bool with_base) const {
-    auto w = std::make_unique<Work>(*sym, c.n_bus, P.N, Y.val.size(), P.Ai.size(), opt.low_rank);
+  // A work space for branch outages (universal false) or generator outages (true).
+  std::unique_ptr<Work> make_work(bool with_base, bool universal = false) const {
+    auto w = std::make_unique<Work>(universal ? *symU : *sym, universal ? PU : P, c.n_bus,
+                                    Y.val.size(), universal ? 0 : opt.low_rank);
     std::copy(Y.val.begin(), Y.val.end(), w->Yd.begin());
-    if (with_base && (!w->base.factor(J0x.data()) || !w->cur.factor(J0x.data())))
+    w->S0 = S0;
+    const std::vector<double>& J0 = universal ? J0Ux : J0x;
+    if (with_base && (!w->base.factor(J0.data()) || !w->cur.factor(J0.data())))
       throw std::runtime_error("The base-case Jacobian is singular.");
+    if (universal) set_fixed(*w, fixedU);
     return w;
+  }
+
+  void set_fixed(Work& w, const std::vector<int>& slots) const {
+    for (int s : w.fixed_slots) w.fixed[s] = 0;
+    w.fixed_slots = slots;
+    for (int s : slots) w.fixed[s] = 1;
   }
 
   // Power mismatch on the free slots at (w.V, w.E): fills Vc, I and f; returns max |f|.
@@ -86,8 +104,8 @@ struct Engine::Impl {
       cplx cur(0.0, 0.0);
       for (int e = Y.ptr[i]; e < Y.ptr[i + 1]; ++e) cur += w.Yd[e] * w.Vc[Y.idx[e]];
       w.I[i] = cur;
-      cplx s = w.Vc[i] * std::conj(cur) - S0[i];
-      int a = P.pa[i], q = P.pm[i];
+      cplx s = w.Vc[i] * std::conj(cur) - w.S0[i];
+      int a = w.P.pa[i], q = w.P.pm[i];
       if (a >= 0) {
         double v = w.fixed[a] ? 0.0 : s.real();
         w.f[a] = v;
@@ -122,22 +140,22 @@ struct Engine::Impl {
       for (int e = Y.ptr[i]; e < Y.ptr[i + 1]; ++e) {
         cplx dth, dv;
         entry(w, i, e, dth, dv);
-        const auto& m = P.map[e];
+        const auto& m = w.P.map[e];
         if (m[0] >= 0) Ax[m[0]] = dth.real();
         if (m[1] >= 0) Ax[m[1]] = dv.real();
         if (m[2] >= 0) Ax[m[2]] = dth.imag();
         if (m[3] >= 0) Ax[m[3]] = dv.imag();
       }
     for (int s : w.fixed_slots) {
-      for (int p = P.Ap[s]; p < P.Ap[s + 1]; ++p) Ax[p] = 0.0;
-      for (int q = P.rptr[s]; q < P.rptr[s + 1]; ++q) Ax[P.rpos[q]] = 0.0;
-      Ax[P.diag[s]] = 1.0;
+      for (int p = w.P.Ap[s]; p < w.P.Ap[s + 1]; ++p) Ax[p] = 0.0;
+      for (int q = w.P.rptr[s]; q < w.P.rptr[s + 1]; ++q) Ax[w.P.rpos[q]] = 0.0;
+      Ax[w.P.diag[s]] = 1.0;
     }
   }
 
   void update(Work& w, const double* dx) const {
-    for (int a = 0; a < P.na; ++a) w.E[P.ang[a]] *= turn(-dx[a]);
-    for (int q = P.na; q < P.N; ++q) w.V[P.mag[q - P.na]] -= dx[q];
+    for (int a = 0; a < w.P.na; ++a) w.E[w.P.ang[a]] *= turn(-dx[a]);
+    for (int q = w.P.na; q < w.P.N; ++q) w.V[w.P.mag[q - w.P.na]] -= dx[q];
   }
 
   // Newton-Raphson with new factors. pivot: a flat start, far from the base case: the first
@@ -193,8 +211,8 @@ struct Engine::Impl {
     for (const int* b = cuts.begin(k); b != cuts.end(k); ++b) add(*b);
     w.M.clear();
     for (int b : w.buses) {
-      if (P.pa[b] >= 0) w.loc[P.pa[b]] = static_cast<int>(w.M.size()), w.M.push_back(P.pa[b]);
-      if (P.pm[b] >= 0) w.loc[P.pm[b]] = static_cast<int>(w.M.size()), w.M.push_back(P.pm[b]);
+      if (w.P.pa[b] >= 0) w.loc[w.P.pa[b]] = static_cast<int>(w.M.size()), w.M.push_back(w.P.pa[b]);
+      if (w.P.pm[b] >= 0) w.loc[w.P.pm[b]] = static_cast<int>(w.M.size()), w.M.push_back(w.P.pm[b]);
     }
     const int m = w.m = static_cast<int>(w.M.size());
     bool ok = m <= opt.low_rank;
@@ -207,16 +225,16 @@ struct Engine::Impl {
           cplx dth, dv;
           entry(w, i, e, dth, dv);
           const double val[4] = {dth.real(), dv.real(), dth.imag(), dv.imag()};
-          const int rows[4] = {P.pa[i], P.pa[i], P.pm[i], P.pm[i]};
-          const int cols[4] = {P.pa[kk], P.pm[kk], P.pa[kk], P.pm[kk]};
+          const int rows[4] = {w.P.pa[i], w.P.pa[i], w.P.pm[i], w.P.pm[i]};
+          const int cols[4] = {w.P.pa[kk], w.P.pm[kk], w.P.pa[kk], w.P.pm[kk]};
           for (int b = 0; b < 4; ++b) {
             int r = rows[b], cc = cols[b];
             if (r < 0 || cc < 0) continue;
             double v = (w.fixed[r] || w.fixed[cc]) ? (r == cc ? 1.0 : 0.0) : val[b];
-            w.D[static_cast<size_t>(w.loc[r]) * m + w.loc[cc]] = v - J0x[P.map[e][b]];
+            w.D[static_cast<size_t>(w.loc[r]) * m + w.loc[cc]] = v - J0x[w.P.map[e][b]];
           }
         }
-      const size_t N = P.N;
+      const size_t N = w.P.N;
       std::fill(w.Z.begin(), w.Z.begin() + m * N, 0.0);
       for (int j = 0; j < m; ++j) w.Z[j * N + w.M[j]] = 1.0;
       w.base.solve(w.Z.data(), m);
@@ -237,7 +255,7 @@ struct Engine::Impl {
 
   // w.y -= sum over a of w.cvec[a] * (column a of Z), in one pass over the vectors.
   void axpy_columns(Work& w, int m) const {
-    const size_t N = P.N;
+    const size_t N = w.P.N;
     const double* z = w.Z.data();
     double* y = w.y.data();
     int a = 0;
@@ -338,8 +356,7 @@ struct Engine::Impl {
     min_v = std::numeric_limits<double>::infinity();
     min_bus = -1;
     for (int i = 0; i < c.n_bus; ++i) {
-      int a = P.pa[i];
-      if (a >= 0 && w.fixed[a]) continue;            // cut off
+      if (w.dark[i]) continue;                       // cut off
       if (w.V[i] < opt.vmin || w.V[i] > opt.vmax) {
         ++violations;
         if (mark_viol) (*mark_viol)[i] = 1;
@@ -358,7 +375,8 @@ struct Engine::Impl {
     out.n_cut = cuts.size(k);
     for (const int* b = cuts.begin(k); b != cuts.end(k); ++b) {
       out.lost_load_mw += c.pd[*b] * c.base_mva;
-      for (int s : {P.pa[*b], P.pm[*b]})
+      w.dark[*b] = 1;
+      for (int s : {w.P.pa[*b], w.P.pm[*b]})
         if (s >= 0) w.fixed[s] = 1, w.fixed_slots.push_back(s);
     }
     start(w, k, true);
@@ -380,8 +398,92 @@ struct Engine::Impl {
     }
     for (int s : w.fixed_slots) w.fixed[s] = 0;
     w.fixed_slots.clear();
+    for (const int* b = cuts.begin(k); b != cuts.end(k); ++b) w.dark[*b] = 0;
     if (Y.pos[k][0] >= 0)
       for (int q = 0; q < 4; ++q) w.Yd[Y.pos[k][q]] = Y.val[Y.pos[k][q]];
+    return out;
+  }
+
+  // The outage of generator g, on a work space of the every-bus pattern PU.
+  // Its power leaves the bus's schedule. If it was the bus's last generator the bus stops
+  // holding its voltage: a PV bus becomes PQ; a slack bus becomes PQ too and, if no other
+  // slack bus has a generator, the first PV bus takes over as slack at its base-case angle
+  // (MATPOWER's rule). Otherwise the bus keeps its type, at the first remaining generator's
+  // set-point.
+  Outage solve_gen(Work& w, int g, double* vm) const {
+    Outage out;
+    out.gen = g;
+    const int b = c.gen_bus[g], n = c.n_bus;
+    int left = 0;
+    double p = 0.0, q = 0.0, vset = 0.0;
+    for (int j = 0; j < c.n_gen; ++j)
+      if (j != g && c.gen_bus[j] == b) {
+        if (!left) vset = c.gen_v[j];
+        ++left, p += c.gen_p[j], q += c.gen_q[j];
+      }
+    w.S0[b] = cplx(p - c.pd[b], q - c.qd[b]);
+    const BusType was = c.type[b];
+    int new_slack = -1;
+    bool frees = false, possible = true;       // frees: b stops holding its voltage
+    if (was != BusType::PQ && left == 0) {
+      frees = true;
+      if (was == BusType::Slack && slacks_with_gen <= 1) {
+        new_slack = first_pv;
+        possible = new_slack >= 0;             // nothing left to hold the reference
+      }
+    }
+    const bool moved = was != BusType::PQ && left > 0 && vset != c.vset[b];
+    std::vector<int>& slots = w.buses;         // scratch: the fixed slots of this outage
+    if (frees) {
+      slots.clear();
+      for (int s : fixedU)
+        if (!(s == PU.pm[b] || (was == BusType::Slack && s == PU.pa[b]))) slots.push_back(s);
+      if (new_slack >= 0) slots.push_back(PU.pa[new_slack]);
+      std::vector<int> now = slots;
+      set_fixed(w, now);
+    }
+    auto begin = [&](bool from_base) {
+      w.V = from_base ? Vb : V0;
+      w.E = from_base ? Eb : E0;
+      if (frees && !from_base) w.V[b] = 1.0;
+      if (moved) w.V[b] = vset;
+      if (!from_base && new_slack >= 0) w.E[new_slack] = Eb[new_slack];
+    };
+    bool ok = false;
+    if (possible) {
+      begin(true);
+      if (!frees && !moved) {
+        // nothing but the schedule changed: the base-case factors are the Jacobian's at the
+        // starting point, so steps with them come first
+        double last = std::numeric_limits<double>::infinity();
+        for (int it = 0; it < opt.base_steps && !ok; ++it) {
+          double err = mismatch(w);
+          if (err < opt.tol) { ok = true; break; }
+          if (!std::isfinite(err) || (it >= 2 && err > 0.5 * last)) break;
+          last = err;
+          std::copy(w.f.begin(), w.f.end(), w.y.begin());
+          w.base.solve(w.y.data());
+          update(w, w.y.data());
+          ++out.steps;
+        }
+        if (!ok && !(mismatch(w) < std::numeric_limits<double>::infinity())) begin(true);
+      }
+      if (!ok) ok = newton(w, opt.warm_iter, false, &out);
+      if (!ok) {
+        out.flat_start = true;
+        begin(false);
+        ok = newton(w, opt.max_iter, true, &out);
+      }
+    }
+    if (ok) {
+      out.status = Status::Solved;
+      summarise(w, -1, out.loss_mw, out.overloads, out.violations, out.min_v, out.min_v_bus,
+                &out.new_violations, &out.new_overloads);
+    }
+    if (vm)
+      for (int i = 0; i < n; ++i) vm[i] = ok ? w.V[i] : kNaN;
+    w.S0[b] = S0[b];
+    if (frees) set_fixed(w, fixedU);
     return out;
   }
 };
@@ -411,6 +513,7 @@ Engine::Engine(const Case& given, const Options& opt) : p_(new Impl(given, opt))
 
   // the base case, from a flat start
   auto w = d.make_work(false);
+  w->S0 = d.S0;
   w->V = d.V0;
   w->E = d.E0;
   Outage count;
@@ -432,6 +535,25 @@ Engine::Engine(const Case& given, const Options& opt) : p_(new Impl(given, opt))
   d.base_over.assign(c.n_branch, 0);
   d.summarise(*w, -1, d.base.loss_mw, d.base.overloads, d.base.violations, d.base.min_v,
               d.base.min_v_bus, nullptr, nullptr, &d.base_viol, &d.base_over);
+
+  if (d.opt.generators && c.n_gen > 0) {       // the every-bus system for generator outages
+    d.PU = build_jacobian_pattern(c, d.Y, true);
+    d.symU = std::make_unique<Symbolic>(d.PU.N, d.PU.Ap, d.PU.Ai);
+    std::vector<char> has_gen(n, 0);
+    for (int j = 0; j < c.n_gen; ++j) has_gen[c.gen_bus[j]] = 1;
+    for (int i = 0; i < n; ++i) {
+      if (c.type[i] == BusType::Slack) d.fixedU.push_back(d.PU.pa[i]), d.slacks_with_gen += has_gen[i];
+      if (c.type[i] != BusType::PQ) d.fixedU.push_back(d.PU.pm[i]);
+      if (c.type[i] == BusType::PV && d.first_pv < 0) d.first_pv = i;
+    }
+    auto u = d.make_work(false, true);
+    d.set_fixed(*u, d.fixedU);
+    u->V = d.Vb;
+    u->E = d.Eb;
+    d.mismatch(*u);
+    d.J0Ux.resize(d.PU.Ai.size());
+    d.jacobian(*u, d.J0Ux.data());
+  }
 }
 
 Engine::~Engine() = default;
@@ -449,19 +571,36 @@ Outage Engine::outage(int k, std::vector<double>* vm) const {
   return d.solve(*w, k, vm ? vm->data() : nullptr);
 }
 
+Outage Engine::gen_outage(int g, std::vector<double>* vm) const {
+  const Impl& d = *p_;
+  if (!d.symU) throw std::runtime_error("The engine was not set up for generator outages.");
+  if (g < 0 || g >= d.c.n_gen) throw std::runtime_error("There is no such generator.");
+  auto w = d.make_work(true, true);
+  if (vm) vm->resize(d.c.n_bus);
+  return d.solve_gen(*w, g, vm ? vm->data() : nullptr);
+}
+
 N1Result Engine::run() const {
   const Impl& d = *p_;
   N1Result res;
-  const int total = static_cast<int>(d.on_rows.size());
+  const int branches = static_cast<int>(d.on_rows.size());
+  const int gens = d.symU ? d.c.n_gen : 0;
+  const int total = branches + gens;
   const size_t n = d.c.n_bus;
-  res.outages.resize(total);
-  if (d.opt.keep_voltages) res.vm.resize(static_cast<size_t>(total) * n);
+  res.outages.resize(branches);
+  res.gen_outages.resize(gens);
+  if (d.opt.keep_voltages) {
+    res.vm.resize(static_cast<size_t>(branches) * n);
+    res.gen_vm.resize(static_cast<size_t>(gens) * n);
+  }
   // no more threads than outages, nor than four per core (more only take turns)
   const int cores = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
   const int threads = res.threads = std::min({d.opt.threads, std::max(1, total), 4 * cores});
   auto t0 = std::chrono::steady_clock::now();
-  std::vector<std::unique_ptr<Work>> works(threads);
+  std::vector<std::unique_ptr<Work>> works(threads), gworks(threads);
   for (auto& w : works) w = d.make_work(true);
+  if (gens)
+    for (auto& w : gworks) w = d.make_work(true, true);
   res.setup_seconds = seconds_since(t0);
 
   t0 = std::chrono::steady_clock::now();
@@ -472,8 +611,13 @@ N1Result Engine::run() const {
     for (;;) {
       int a = next.fetch_add(chunk);
       if (a >= total) break;
-      for (int q = a; q < std::min(total, a + chunk); ++q)
-        res.outages[q] = d.solve(w, d.on_rows[q], d.opt.keep_voltages ? res.vm.data() + q * n : nullptr);
+      for (int q = a; q < std::min(total, a + chunk); ++q) {
+        if (q < branches)
+          res.outages[q] = d.solve(w, d.on_rows[q], d.opt.keep_voltages ? res.vm.data() + q * n : nullptr);
+        else
+          res.gen_outages[q - branches] = d.solve_gen(*gworks[t], q - branches,
+              d.opt.keep_voltages ? res.gen_vm.data() + (q - branches) * n : nullptr);
+      }
     }
   };
   std::vector<std::thread> pool;

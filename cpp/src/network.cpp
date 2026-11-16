@@ -57,19 +57,19 @@ Ybus build_ybus(const Case& c) {
   return Y;
 }
 
-JacPattern build_jacobian_pattern(const Case& c, const Ybus& Y) {
+JacPattern build_jacobian_pattern(const Case& c, const Ybus& Y, bool every_bus) {
   JacPattern J;
   const int n = c.n_bus;
   J.pa.assign(n, -1);
   J.pm.assign(n, -1);
   for (int i = 0; i < n; ++i)
-    if (c.type[i] != BusType::Slack) {
+    if (every_bus || c.type[i] != BusType::Slack) {
       J.pa[i] = static_cast<int>(J.ang.size());
       J.ang.push_back(i);
     }
   J.na = static_cast<int>(J.ang.size());
   for (int i = 0; i < n; ++i)
-    if (c.type[i] == BusType::PQ) {
+    if (every_bus || c.type[i] == BusType::PQ) {
       J.pm[i] = J.na + static_cast<int>(J.mag.size());
       J.mag.push_back(i);
     }

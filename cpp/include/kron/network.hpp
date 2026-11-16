@@ -47,7 +47,10 @@ struct JacPattern {
   std::vector<int> rptr, rpos;          // per slot (row): the positions of its entries
 };
 
-JacPattern build_jacobian_pattern(const Case& c, const Ybus& Y);
+// every_bus: an angle and a magnitude slot for every bus, whatever its type. A slot that a
+// solve holds fixed (a slack bus's two, a PV bus's magnitude) is then an identity row and
+// column, and a bus can change type from one solve to the next on the same pattern.
+JacPattern build_jacobian_pattern(const Case& c, const Ybus& Y, bool every_bus = false);
 
 // For every branch whose outage cuts buses off from every slack bus (a bridge with no slack
 // on its far side): those buses, ascending. cut_ptr has n_branch + 1 entries.

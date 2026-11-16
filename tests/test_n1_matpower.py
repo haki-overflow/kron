@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import validate_n1 as v  # noqa: E402
 
 DATA = Path(__file__).parent / "data"
-CASES = sorted(f.stem for f in v.STORE.glob("*.npz"))
+CASES = sorted(f.stem for f in v.STORE.glob("*.npz") if not f.stem.endswith("_gen"))
 # what tools/validate_n1.py measured, with room to spare: at Kron's default tolerance (a power
 # mismatch of 1e-10 pu) the voltages are within 7e-10 pu; at 1e-8 pu within 1.3e-7 pu
 LOOSE, TIGHT = 1e-6, 1e-8

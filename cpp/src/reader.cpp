@@ -145,7 +145,9 @@ Case read_matpower(const std::string& raw, const std::string& fallback_name) {
   c.pg.assign(c.n_bus, 0.0);
   c.qg.assign(c.n_bus, 0.0);
   std::vector<char> held(c.n_bus, 0), holds(c.n_bus, 0);
+  int gen_row = 0;
   for (const auto& g : gen) {
+    ++gen_row;
     if (g.size() < 6) throw std::runtime_error("A row of mpc.gen has fewer than 6 columns.");
     auto it = at.find(bus_number(g[0], "mpc.gen"));
     if (it == at.end()) continue;
@@ -156,12 +158,18 @@ Case read_matpower(const std::string& raw, const std::string& fallback_name) {
                                " has a P, Q or voltage that is not a finite number.");
     c.pg[i] += g[1] / c.base_mva;
     c.qg[i] += g[2] / c.base_mva;
+    c.gen_bus.push_back(i);
+    c.gen_file_row.push_back(gen_row);
+    c.gen_p.push_back(g[1] / c.base_mva);
+    c.gen_q.push_back(g[2] / c.base_mva);
+    c.gen_v.push_back(g[5]);
     if (!held[i]) {
       held[i] = 1;
       c.vset[i] = g[5];
       if (ftype[i] == 2 || ftype[i] == 3) holds[i] = 1;
     }
   }
+  c.n_gen = static_cast<int>(c.gen_bus.size());
   c.type.resize(c.n_bus);
   std::string lost;
   for (int i = 0; i < c.n_bus; ++i) {

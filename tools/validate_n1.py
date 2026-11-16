@@ -10,8 +10,11 @@ the same outages with Kron on the same `.m` file and compares:
         --write   write docs/VALIDATION_N1.md (docs/VALIDATION_CPP.md with --engine)
         --engine KRON   check the C++ program (the path of the built `kron`) instead of
                   the Python engine
+        --generators    with --engine: generator outages instead of branch outages (the
+                  reference made with WHAT=gen tools/matpower_n1.sh); writes
+                  docs/VALIDATION_GEN.md
         --store   keep the reference of the small cases in tests/data/n1_matpower/
-                  (what tests/test_n1_matpower.py checks on every push)
+                  (what the tests check on every push); with --generators as <case>_gen.npz
 """
 import argparse
 import subprocess
@@ -119,19 +122,21 @@ def _compare(b, l, grid, name, ks, ok_ref, vm_ref):
     return r
 
 
-def compare_cpp(kron, mfile, name, ref, threads=None):
+def compare_cpp(kron, mfile, name, ref, threads=None, generators=False):
     """compare() for the C++ program: it writes its answers in the layout of the
-    reference (kron n1 --voltages), so the two tables are compared row by row."""
+    reference (kron n1 --voltages), so the two tables are compared row by row.
+    generators: its generator outages (k is then the row of the generator)."""
     ks, ok_ref, vm_ref = ref
     with tempfile.TemporaryDirectory() as tmp:
         cmd = [str(kron), "n1", str(mfile), "--voltages", tmp, "--top", "0"]
+        cmd += ["--generators"] if generators else []
         t0 = time.perf_counter()
         out = subprocess.run(cmd + (["--threads", str(threads)] if threads else []),
                              capture_output=True, text=True)
         seconds = time.perf_counter() - t0
         if out.returncode:
             raise RuntimeError(f"{name}: kron failed: {out.stderr.strip()}")
-        mine = reference(tmp, name)
+        mine = reference(tmp, name + ("_gen" if generators else ""))
     kc, ok_c, vm_c = mine
     if not np.array_equal(kc, ks) or vm_c.shape != vm_ref.shape:
         raise ValueError(f"{name}: kron and the reference do not list the same outages")
@@ -191,6 +196,41 @@ def report_cpp(rows):
     return "\n".join(out)
 
 
+def report_gen(rows):
+    out = ["# Validation: generator outages against MATPOWER", "",
+           "Made by `python tools/validate_n1.py REFERENCE_DIR MATPOWER_DATA_DIR --engine build/kron",
+           "--generators --write`. The reference: MATPOWER 8.0 in GNU Octave on its own case files,",
+           "every generator in service switched off in turn and `runpf` run from the solved base case",
+           "(`WHAT=gen tools/matpower_n1.sh`). The C++ program (`kron n1 --generators`) solves the same",
+           "outages on the same files, to a power mismatch of 1e-10 pu.", "",
+           "What a generator outage means in both: the generator's power is gone and the reference",
+           "(slack) bus makes it up; a bus that loses its last generator stops holding its voltage (PV",
+           "becomes PQ). When the reference bus itself loses its last generator, MATPOWER's `bustypes`",
+           "says the first PV bus becomes the reference, but its `runpf` stops with an error; the",
+           "reference script makes that change of bus types itself, so that MATPOWER solves the case",
+           "its own rule describes. Kron applies the same rule. Those outages are the last column.", "",
+           "| Case | Buses | Generator outages | Solved by both | Largest \\|V\\| difference (pu) | Neither solved | Only one solved | Reference bus moved |",
+           "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    for r in rows:
+        only = len(r["kron_only"]) + len(r["matpower_only"]) + len(r["other_cut"]) + r["slack_only"]
+        out.append(f"| {r['case']} | {r['buses']:,} | {r['outages']:,} | {r['both']:,} | {e(r['worst'])} | "
+                   f"{len(r['neither']) or '-'} | {only or '-'} | {r.get('moved', '-')} |")
+    out += ["", "Kron itself has no second implementation of generator outages (the Python engine does",
+            "branch outages only), so MATPOWER is the one check here.", ""]
+    return "\n".join(out)
+
+
+def slack_moves(mfile):
+    """How many generator outages leave no reference bus with a generator (the reference
+    then moves to the first PV bus): counted from the case file."""
+    text = Path(mfile).read_text()
+    c, _ = formats.read_matpower_model(text)
+    on = c.gen[c.gen["in_service"].astype(bool)]
+    slack = set(c.bus.loc[c.bus["slack"].astype(bool), "id"])
+    at_slack = on[on["bus"].isin(slack)]
+    return len(at_slack) if len(at_slack) == 1 else 0
+
+
 def report(rows):
     out = ["# Validation: the Python engine against MATPOWER, outage by outage", "",
            "Made by `python tools/validate_n1.py --write`. The reference is MATPOWER 8.0 itself, run",
@@ -234,14 +274,18 @@ def main():
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--store", action="store_true")
     ap.add_argument("--engine")
+    ap.add_argument("--generators", action="store_true")
     a = ap.parse_args()
     rows = []
     for name in a.cases or CASES:
-        ref = reference(a.reference, name)
+        ref = reference(a.reference, name + ("_gen" if a.generators else ""))
         if ref is None:
             print(f"{name}: no reference in {a.reference}, skipped", file=sys.stderr)
             continue
-        if a.engine:
+        if a.engine and a.generators:
+            r = compare_cpp(a.engine, Path(a.data) / f"{name}.m", name, ref, generators=True)
+            r["moved"] = slack_moves(Path(a.data) / f"{name}.m")
+        elif a.engine:
             r = compare_cpp(a.engine, Path(a.data) / f"{name}.m", name, ref)
         else:
             text = (Path(a.data) / f"{name}.m").read_text()
@@ -252,13 +296,15 @@ def main():
               f"(row {r['worst_k']}), tight {e(r['tight'])}  slack only {r['slack_only']}  only Kron {len(r['kron_only'])}  only MATPOWER "
               f"{len(r['matpower_only'])}  neither {len(r['neither'])}  other cut "
               f"{len(r['other_cut'])}  [{r['seconds']:.0f} s]", file=sys.stderr, flush=True)
-        if a.store and not a.engine and r["buses"] <= SMALL:
+        if a.store and (a.generators or not a.engine) and r["buses"] <= SMALL:
             STORE.mkdir(parents=True, exist_ok=True)
-            np.savez_compressed(STORE / f"{name}.npz", k=ref[0], success=ref[1], vm=ref[2])
-    text = report_cpp(rows) if a.engine else report(rows)
+            np.savez_compressed(STORE / (name + ("_gen" if a.generators else "") + ".npz"),
+                                k=ref[0], success=ref[1], vm=ref[2])
+    text = report_gen(rows) if a.generators else report_cpp(rows) if a.engine else report(rows)
     print(text)
     if a.write:
-        (ROOT / "docs" / ("VALIDATION_CPP.md" if a.engine else "VALIDATION_N1.md")).write_text(text)
+        doc = "VALIDATION_GEN.md" if a.generators else "VALIDATION_CPP.md" if a.engine else "VALIDATION_N1.md"
+        (ROOT / "docs" / doc).write_text(text)
 
 
 if __name__ == "__main__":

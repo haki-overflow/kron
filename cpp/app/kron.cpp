@@ -31,9 +31,11 @@ const char* kUsage =
     "\n"
     "  kron CASE.m                the quick way (on Windows: drop the file on kron.exe): runs the\n"
     "                             N-1, writes CASE.n1.html and CASE.n1.csv beside the case and\n"
-    "                             opens the report in the browser (--no-open: do not open it)\n"
+    "                             opens the report in the browser (--no-open: do not open it).\n"
+    "                             Generators are taken out in turn as well as branches.\n"
     "  kron n1 CASE.m [options]   take every line and transformer out in turn and solve the\n"
     "                             AC load flow again for each\n"
+    "      --generators           also take every generator out in turn\n"
     "      --threads N            threads to use (default: all cores)\n"
     "      --tol X                stop at this power mismatch, pu (default 1e-10)\n"
     "      --vmin X --vmax X      voltage limits, pu (default 0.95 and 1.10)\n"
@@ -129,7 +131,7 @@ Args parse(int argc, char** argv) {
   if (!is_command(a.cmd)) {                  // kron CASE.m: the quick way
     if (a.cmd.empty() || a.cmd[0] == '-') throw UsageError("Unknown command '" + a.cmd + "'.");
     a.cmd = "n1";
-    a.quick = a.open = true;
+    a.quick = a.open = a.opt.generators = true;
     first = 1;
   }
   for (int i = first; i < argc; ++i) {
@@ -154,6 +156,7 @@ Args parse(int argc, char** argv) {
     else if (s == "--out") a.out = value();
     else if (s == "--voltages") a.voltages = value();
     else if (s == "--report") a.report = value();
+    else if (s == "--generators") a.opt.generators = true;
     else if (s == "--open") a.open = true;
     else if (s == "--no-open") a.open = false;
     else if (!s.empty() && s[0] == '-') throw UsageError("Unknown option " + s + ".");
@@ -173,6 +176,27 @@ std::string branch_name(const Case& c, int k) {
     if (c.on[j] && c.from[j] == c.from[k] && c.to[j] == c.to[k]) ++nth;
   std::string name = std::to_string(c.num[c.from[k]]) + "-" + std::to_string(c.num[c.to[k]]);
   return nth > 1 ? name + " (" + std::to_string(nth) + ")" : name;
+}
+
+// "gen at 69"; a second generator in service at the same bus is "gen at 69 (2)".
+std::string gen_name(const Case& c, int g) {
+  int nth = 1;
+  for (int j = 0; j < g; ++j)
+    if (c.gen_bus[j] == c.gen_bus[g]) ++nth;
+  std::string name = "gen at " + std::to_string(c.num[c.gen_bus[g]]);
+  return nth > 1 ? name + " (" + std::to_string(nth) + ")" : name;
+}
+
+std::string outage_name(const Case& c, const Outage& o) {
+  return o.gen >= 0 ? gen_name(c, o.gen) : branch_name(c, o.branch);
+}
+
+// Every outage of a run, branches first.
+std::vector<const Outage*> all_outages(const N1Result& r) {
+  std::vector<const Outage*> all;
+  for (const Outage& o : r.outages) all.push_back(&o);
+  for (const Outage& o : r.gen_outages) all.push_back(&o);
+  return all;
 }
 
 void print_notes(const Case& c) {
@@ -209,22 +233,29 @@ int cmd_pf(const Case& c, const Args& a) {
   return 0;
 }
 
+// One row per outage. A branch: its row in the file's branch matrix and its two buses. A
+// generator: its row in the file's gen matrix and its bus; to_bus is empty.
 void write_csv(const std::string& path, const Case& c, const N1Result& r) {
   std::FILE* f = std::fopen(path.c_str(), "wb");   // "b": the same bytes on every system
   if (!f) throw std::runtime_error("Cannot write " + path + ".");
   std::fprintf(f, "branch_row,from_bus,to_bus,status,violations,min_v_pu,min_v_bus,loss_mw,"
                   "overloads,lost_load_mw,buses_cut_off,newton_steps,factorizations,new_violations,"
-                  "new_overloads\n");
-  for (const Outage& o : r.outages) {
-    int k = o.branch;
+                  "new_overloads,element\n");
+  for (const Outage* p : all_outages(r)) {
+    const Outage& o = *p;
+    const bool gen = o.gen >= 0;
+    const int row = gen ? c.gen_file_row[o.gen] : c.file_row[o.branch];
+    const int from = c.num[gen ? c.gen_bus[o.gen] : c.from[o.branch]];
+    const std::string to = gen ? "" : std::to_string(c.num[c.to[o.branch]]);
+    const char* element = gen ? "generator" : "branch";
     if (o.status == Status::NoSolution)
-      std::fprintf(f, "%d,%d,%d,%s,,,,,,,,%d,%d,,\n", c.file_row[k], c.num[c.from[k]], c.num[c.to[k]],
-                   status_name(o.status), o.steps, o.factorizations);
+      std::fprintf(f, "%d,%d,%s,%s,,,,,,,,%d,%d,,,%s\n", row, from, to.c_str(), status_name(o.status),
+                   o.steps, o.factorizations, element);
     else
-      std::fprintf(f, "%d,%d,%d,%s,%d,%.6f,%d,%.4f,%d,%.4f,%d,%d,%d,%d,%d\n", c.file_row[k],
-                   c.num[c.from[k]], c.num[c.to[k]], status_name(o.status), o.violations, o.min_v,
-                   c.num[o.min_v_bus], o.loss_mw, o.overloads, o.lost_load_mw, o.n_cut, o.steps,
-                   o.factorizations, o.new_violations, o.new_overloads);
+      std::fprintf(f, "%d,%d,%s,%s,%d,%.6f,%d,%.4f,%d,%.4f,%d,%d,%d,%d,%d,%s\n", row, from,
+                   to.c_str(), status_name(o.status), o.violations, o.min_v, c.num[o.min_v_bus],
+                   o.loss_mw, o.overloads, o.lost_load_mw, o.n_cut, o.steps, o.factorizations,
+                   o.new_violations, o.new_overloads, element);
   }
   std::fclose(f);
 }
@@ -247,20 +278,23 @@ void write_report(const std::string& path, const Case& c, const Engine& eng, con
   add("\"tol\":%g,\"vmin\":%g,\"vmax\":%g,", a.opt.tol, a.opt.vmin, a.opt.vmax);
   add("\"base\":{\"min_v\":%.6f,\"min_v_bus\":%d,\"violations\":%d,\"overloads\":%d,\"loss_mw\":%.4f},",
       b.min_v, c.num[b.min_v_bus], b.violations, b.overloads, b.loss_mw);
+  const std::vector<const Outage*> all = all_outages(r);
   auto column = [&](const char* key, auto value, const char* fmt) {
     j += "\"";
     j += key;
     j += "\":[";
-    for (size_t q = 0; q < r.outages.size(); ++q) {
+    for (size_t q = 0; q < all.size(); ++q) {
       if (q) j += ',';
-      add(fmt, value(r.outages[q]));
+      add(fmt, value(*all[q]));
     }
     j += "]";
   };
   auto solved = [](const Outage& o) { return o.status != Status::NoSolution; };
-  column("row", [&](const Outage& o) { return c.file_row[o.branch]; }, "%d"); j += ',';
-  column("from", [&](const Outage& o) { return c.num[c.from[o.branch]]; }, "%d"); j += ',';
-  column("to", [&](const Outage& o) { return c.num[c.to[o.branch]]; }, "%d"); j += ',';
+  // kind 0: a branch (row, from, to); kind 1: a generator (its row, its bus, to = 0)
+  column("kind", [&](const Outage& o) { return o.gen >= 0 ? 1 : 0; }, "%d"); j += ',';
+  column("row", [&](const Outage& o) { return o.gen >= 0 ? c.gen_file_row[o.gen] : c.file_row[o.branch]; }, "%d"); j += ',';
+  column("from", [&](const Outage& o) { return c.num[o.gen >= 0 ? c.gen_bus[o.gen] : c.from[o.branch]]; }, "%d"); j += ',';
+  column("to", [&](const Outage& o) { return o.gen >= 0 ? 0 : c.num[c.to[o.branch]]; }, "%d"); j += ',';
   column("status", [&](const Outage& o) { return static_cast<int>(o.status); }, "%d"); j += ',';
   column("viol", [&](const Outage& o) { return o.violations; }, "%d"); j += ',';
   column("new_viol", [&](const Outage& o) { return o.new_violations; }, "%d"); j += ',';
@@ -295,6 +329,20 @@ void write_voltages(const std::string& dir, const Case& c, const Engine& eng, co
   }
   std::fclose(m);
   std::fclose(v);
+  if (r.gen_outages.empty()) return;
+  stem = dir + "/" + c.name + "_gen.1";              // generator outages: k is the gen row
+  m = std::fopen((stem + ".meta.csv").c_str(), "wb");
+  v = std::fopen((stem + ".vm.f64").c_str(), "wb");
+  if (!m || !v) throw std::runtime_error("Cannot write to " + dir + ".");
+  std::fprintf(m, "k,success,iterations,cut\n0,1,%d,0\n", eng.base().iterations);
+  std::fwrite(eng.base().vm.data(), sizeof(double), c.n_bus, v);
+  for (size_t q = 0; q < r.gen_outages.size(); ++q) {
+    const Outage& o = r.gen_outages[q];
+    std::fprintf(m, "%d,%d,%d,0\n", c.gen_file_row[o.gen], o.status == Status::NoSolution ? 0 : 1, o.steps);
+    std::fwrite(r.gen_vm.data() + q * c.n_bus, sizeof(double), c.n_bus, v);
+  }
+  std::fclose(m);
+  std::fclose(v);
 }
 
 int cmd_n1(const Case& c, Args a) {
@@ -313,32 +361,46 @@ int cmd_n1(const Case& c, Args a) {
     none += o.status == Status::NoSolution;
     viol += o.status != Status::NoSolution && o.new_violations > 0;
     over += o.status != Status::NoSolution && o.new_overloads > 0;
-    flat += o.flat_start;
-    steps += o.steps;
-    facts += o.factorizations;
   }
-  const int total = static_cast<int>(r.outages.size());
+  int gsolved = 0, gnone = 0, gviol = 0, gover = 0;
+  for (const Outage& o : r.gen_outages) {
+    gsolved += o.status == Status::Solved;
+    gnone += o.status == Status::NoSolution;
+    gviol += o.status != Status::NoSolution && o.new_violations > 0;
+    gover += o.status != Status::NoSolution && o.new_overloads > 0;
+  }
+  const std::vector<const Outage*> all = all_outages(r);
+  for (const Outage* o : all) flat += o->flat_start, steps += o->steps, facts += o->factorizations;
+  const int branches = static_cast<int>(r.outages.size());
+  const int total = static_cast<int>(all.size());
   std::printf("%s: %d buses, %d branches in service, %d unknowns\n", c.name.c_str(), c.n_bus,
-              total, eng.unknowns());
+              branches, eng.unknowns());
   print_notes(c);
   std::printf("base case: %d Newton steps, losses %.2f MW, lowest voltage %.4f pu at bus %d, "
               "%d bus(es) outside %.2f-%.2f pu, %d overload(s)\n", b.iterations, b.loss_mw,
               b.min_v, c.num[b.min_v_bus], b.violations, a.opt.vmin, a.opt.vmax, b.overloads);
-  std::printf("\nN-1: %d outages\n", total);
+  std::printf("\nN-1: %d outages\n", branches);
   std::printf("  solved, grid intact        %7d\n", solved);
   std::printf("  solved, grid split         %7d   (the part still supplied is solved)\n", split);
   std::printf("  no load-flow solution      %7d\n", none);
   std::printf("  put a bus outside %.2f-%.2f pu that is inside in the base case  %d\n", a.opt.vmin,
               a.opt.vmax, viol);
   std::printf("  overload a branch that is within its rating in the base case  %d\n", over);
+  if (a.opt.generators) {
+    std::printf("\ngenerators: %d outages\n", static_cast<int>(r.gen_outages.size()));
+    std::printf("  solved                     %7d\n", gsolved);
+    std::printf("  no load-flow solution      %7d\n", gnone);
+    std::printf("  put a bus outside the limits that is inside in the base case  %d\n", gviol);
+    std::printf("  overload a branch that is within its rating in the base case  %d\n", gover);
+  }
 
   // worst first: no solution, then lost load, new violations, new overloads, lowest voltage
   // (violations the base case already has are not held against an outage)
   std::vector<int> order(total);
   for (int i = 0; i < total; ++i) order[i] = i;
-  auto rank = [&](int i) { return r.outages[i].status == Status::NoSolution ? 0 : 1; };
+  auto rank = [&](int i) { return all[i]->status == Status::NoSolution ? 0 : 1; };
   std::stable_sort(order.begin(), order.end(), [&](int x, int y) {
-    const Outage &p = r.outages[x], &q = r.outages[y];
+    const Outage &p = *all[x], &q = *all[y];
     if (rank(x) != rank(y)) return rank(x) < rank(y);
     if (p.lost_load_mw != q.lost_load_mw) return p.lost_load_mw > q.lost_load_mw;
     if (p.new_violations != q.new_violations) return p.new_violations > q.new_violations;
@@ -348,14 +410,14 @@ int cmd_n1(const Case& c, Args a) {
   int shown = std::min(a.top, total);
   if (shown > 0) {
     std::printf("\nworst %d outages\n", shown);
-    std::printf("  %-16s %-12s %10s %10s %9s %9s %11s\n", "branch", "status", "lost MW", "cut off",
+    std::printf("  %-16s %-12s %10s %10s %9s %9s %11s\n", "outage of", "status", "lost MW", "cut off",
                 "new viol.", "new ovl.", "lowest V");
     for (int q = 0; q < shown; ++q) {
-      const Outage& o = r.outages[order[q]];
+      const Outage& o = *all[order[q]];
       if (o.status == Status::NoSolution)
-        std::printf("  %-16s %-12s\n", branch_name(c, o.branch).c_str(), status_name(o.status));
+        std::printf("  %-16s %-12s\n", outage_name(c, o).c_str(), status_name(o.status));
       else
-        std::printf("  %-16s %-12s %10.1f %10d %9d %9d %11.4f\n", branch_name(c, o.branch).c_str(),
+        std::printf("  %-16s %-12s %10.1f %10d %9d %9d %11.4f\n", outage_name(c, o).c_str(),
                     status_name(o.status), o.lost_load_mw, o.n_cut, o.new_violations,
                     o.new_overloads, o.min_v);
     }

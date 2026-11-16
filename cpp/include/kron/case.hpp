@@ -33,6 +33,13 @@ struct Case {
   std::vector<double> rate;      // MVA rating (0 = none)
   std::vector<char> on;          // in service
 
+  // per generator in service (those out of service, or at an isolated bus, are left out)
+  int n_gen = 0;
+  std::vector<int> gen_bus;      // bus row
+  std::vector<int> gen_file_row; // its row in the file's gen matrix, from 1
+  std::vector<double> gen_p, gen_q;   // pu
+  std::vector<double> gen_v;     // its voltage set-point (pu)
+
   std::vector<std::string> notes; // what the reader left out or changed, in plain words
 };
 

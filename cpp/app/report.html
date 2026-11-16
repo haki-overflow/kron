@@ -94,8 +94,8 @@ footer { margin-top: 24px; color: var(--muted); font-size: 12.5px; }
   </header>
 
   <section class="card" aria-labelledby="h-out">
-    <h2 id="h-out">What happens when one branch is lost</h2>
-    <p class="note">Every line and transformer taken out in turn; the AC load flow solved again for each.</p>
+    <h2 id="h-out">What happens when one element is lost</h2>
+    <p class="note" id="what">Every line and transformer taken out in turn; the AC load flow solved again for each.</p>
     <div class="tiles" id="tiles" style="margin-top:14px"></div>
     <div class="split" id="split" role="img"></div>
   </section>
@@ -107,7 +107,7 @@ footer { margin-top: 24px; color: var(--muted); font-size: 12.5px; }
     <p class="note" style="margin-bottom:12px">"New" counts only what the base case does not already have.
       Select a column heading to sort.</p>
     <div class="filters" id="filters">
-      <input type="search" id="q" placeholder="Bus number or branch, e.g. 68-81" aria-label="Find a bus or branch">
+      <input type="search" id="q" placeholder="Bus number, or branch such as 68-81" aria-label="Find a bus or branch">
     </div>
     <div class="scroll"><table>
       <thead><tr id="head"></tr></thead>
@@ -133,8 +133,11 @@ const N = D.row.length;
 const O = Array.from({ length: N }, (_, i) => ({
   i, row: D.row[i], from: D.from[i], to: D.to[i], st: D.status[i], viol: D.viol[i], nviol: D.new_viol[i],
   over: D.over[i], nover: D.new_over[i], minv: D.min_v[i], minbus: D.min_v_bus[i], loss: D.loss[i],
-  lost: D.lost[i], cut: D.cut[i], name: D.from[i] + "-" + D.to[i] }));
-// parallel branches between the same two buses: "12-15", "12-15 (2)", as in the terminal
+  lost: D.lost[i], cut: D.cut[i], gen: D.kind[i] === 1,
+  name: D.kind[i] === 1 ? "gen at " + D.from[i] : D.from[i] + "-" + D.to[i] }));
+const NGEN = O.filter(o => o.gen).length, NBR = N - NGEN;
+// parallel branches between the same two buses: "12-15", "12-15 (2)", as in the terminal;
+// the same for a second generator at a bus
 const seen = {};
 O.forEach(o => { const n = seen[o.name] = (seen[o.name] || 0) + 1; if (n > 1) o.name += " (" + n + ")"; });
 const NOSOL = 2, SPLIT = 1;
@@ -150,7 +153,8 @@ const count = k => O.filter(o => o.kind === k).length;
 // header
 document.title = D.case + " · Kron N-1 report";
 $("title").textContent = D.case + ": N-1 contingency analysis";
-$("lede").textContent = int(D.buses) + " buses, " + int(N) + " branches in service. " + int(N) +
+$("lede").textContent = int(D.buses) + " buses. " + int(NBR) + " branches" +
+  (NGEN ? " and " + int(NGEN) + " generators" : "") + " taken out in turn: " + int(N) +
   " outages solved in " + D.seconds.toLocaleString("en-US", { maximumFractionDigits: 2 }) + " s on " +
   D.threads + (D.threads === 1 ? " thread." : " threads.");
 $("base").textContent = "Base case: lowest voltage " + D.base.min_v.toFixed(4) + " pu at bus " + D.base.min_v_bus +
@@ -170,12 +174,13 @@ for (const k of ["fine", "warn", "split", "none"]) {
   parts.push(K.name + " " + int(n));
 }
 split.setAttribute("aria-label", "Outcomes: " + parts.join(", "));
+if (NGEN) $("what").textContent = "Every line, transformer and generator taken out in turn; the AC load flow solved again for each.";
 
 // tooltip
 const tip = $("tip");
 function showTip(e, o) {
-  tip.replaceChildren(el("b", null, "Branch " + o.name), el("div", null, KINDS[o.kind].name),
-    el("div", "note", o.st === NOSOL ? "The load flow has no solution with this branch out." :
+  tip.replaceChildren(el("b", null, (o.gen ? "Generator: " : "Branch ") + o.name), el("div", null, KINDS[o.kind].name),
+    el("div", "note", o.st === NOSOL ? "The load flow has no solution with this element out." :
       "Lost " + mw(o.lost) + " MW · " + o.cut + " bus(es) cut off · " + o.nviol + " new violation(s) · " +
       o.nover + " new overload(s) · lowest " + o.minv.toFixed(4) + " pu"));
   tip.style.display = "block";
@@ -201,7 +206,7 @@ for (const R of RANKS) {
     const list = el("div", "rank"), max = top[0][R.key];
     for (const o of top) {
       const b = el("button"); b.type = "button";
-      b.setAttribute("aria-label", "Branch " + o.name + ": " + R.fmt(o[R.key]) + " " + R.unit);
+      b.setAttribute("aria-label", o.name + ": " + R.fmt(o[R.key]) + " " + R.unit);
       const lane = el("span", "lane"), bar = el("span", "bar");
       bar.style.width = (100 * o[R.key] / max) + "%";
       lane.append(bar);
@@ -224,14 +229,15 @@ const FILTERS = [
   ["all", "All", () => true], ["none", "No solution", o => o.kind === "none"],
   ["split", "Grid split", o => o.st === SPLIT], ["nviol", "New violations", o => o.st !== NOSOL && o.nviol > 0],
   ["nover", "New overloads", o => o.st !== NOSOL && o.nover > 0] ];
+if (NGEN) FILTERS.push(["gen", "Generators", o => o.gen]);
 const COLS = [
-  ["Branch", "i", o => o.name], ["Outcome", "kind", null], ["Load lost, MW", "lost", o => mw(o.lost)],
+  ["Outage of", "i", o => o.name], ["Outcome", "kind", null], ["Load lost, MW", "lost", o => mw(o.lost)],
   ["Buses cut off", "cut", o => int(o.cut)], ["New violations", "nviol", o => int(o.nviol)],
   ["New overloads", "nover", o => int(o.nover)], ["All violations", "viol", o => int(o.viol)],
   ["All overloads", "over", o => int(o.over)], ["Lowest voltage, pu", "minv", o => o.minv.toFixed(4)],
   ["at bus", "minbus", o => String(o.minbus)], ["Losses, MW", "loss", o => mw(o.loss)] ];
 // headings break after their first word, so eleven columns fit the page
-const HEAD = label => label.replace(/^(\S+) /, "$1\n");
+const HEAD = label => label === "Outage of" ? label : label.replace(/^(\S+) /, "$1\n");
 const ORDER = { none: 0, split: 1, warn: 2, fine: 3 };
 const state = { filter: "all", sort: null, asc: false, shown: 100 };
 const worst = (a, b) => ORDER[a.kind] - ORDER[b.kind] || b.lost - a.lost || b.nviol - a.nviol || b.nover - a.nover ||

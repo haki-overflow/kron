@@ -22,7 +22,7 @@ import validate_n1 as v  # noqa: E402
 DATA = Path(__file__).parent / "data"
 KRON = Path(os.environ.get("KRON_BIN", ROOT / "build" / "kron"))
 pytestmark = pytest.mark.skipif(not KRON.exists(), reason=f"{KRON} is not built")
-CASES = sorted(f.stem for f in v.STORE.glob("*.npz"))
+CASES = sorted(f.stem for f in v.STORE.glob("*.npz") if not f.stem.endswith("_gen"))
 NO_SOLUTION = {"case57": 1, "case300": 19}
 
 
@@ -206,7 +206,8 @@ def test_the_quick_way_writes_the_report_and_the_results_beside_the_case(tmp_pat
     out = run(case, "--no-open")
     assert out.returncode == 0, out.stderr
     assert (tmp_path / "mygrid.n1.html").read_text().startswith("<!doctype html>")
-    assert len(pd.read_csv(tmp_path / "mygrid.n1.csv")) == 41
+    table = pd.read_csv(tmp_path / "mygrid.n1.csv")       # the quick way takes generators out too
+    assert list(table["element"]) == ["branch"] * 41 + ["generator"] * 6
     out = run(tmp_path / "missing.m", "--no-open")           # nothing is left behind
     assert out.returncode == 2 and "Cannot open" in out.stderr
     assert sorted(p.name for p in tmp_path.iterdir()) == ["mygrid.m", "mygrid.n1.csv", "mygrid.n1.html"]
@@ -241,3 +242,57 @@ def test_a_quick_run_that_fails_leaves_no_empty_report(tmp_path):
     out = run(case, "--no-open")
     assert out.returncode == 2 and "base case has no load-flow solution" in out.stderr
     assert [p.name for p in tmp_path.iterdir()] == ["heavy.m"]
+
+
+# ------------------------------------------------------------------ generator outages
+GEN_NO_SOLUTION = {"case39": 1, "case300": 7}      # outages MATPOWER does not solve either
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_every_generator_outage_has_matpowers_verdict_and_voltages(name):
+    r = v.compare_cpp(KRON, DATA / f"{name}.m", name, v.stored(name + "_gen"), generators=True)
+    assert r["kron_only"] == [] and r["matpower_only"] == [] and r["other_cut"] == []
+    assert len(r["neither"]) == GEN_NO_SOLUTION.get(name, 0)
+    assert r["both"] + len(r["neither"]) == r["outages"] > 0
+    assert r["worst"] < 1e-8
+
+
+def test_generator_outages_in_the_table_and_the_report(tmp_path):
+    import json
+    import re
+    out = run("n1", DATA / "case118.m", "--generators", "--out", tmp_path / "r.csv",
+              "--report", tmp_path / "r.html", "--top", 0)
+    assert out.returncode == 0 and "generators: 54 outages" in out.stdout
+    table = pd.read_csv(tmp_path / "r.csv")
+    assert list(table["element"]) == ["branch"] * 186 + ["generator"] * 54
+    gens = table[table["element"] == "generator"]
+    assert gens["to_bus"].isna().all() and (gens["buses_cut_off"] == 0).all()
+    assert 69 in set(gens["from_bus"])                       # the slack bus's own generator
+    data = json.loads(re.search(r"const D = (\{.*?\});\n", (tmp_path / "r.html").read_text(), re.S).group(1))
+    assert data["kind"] == [0] * 186 + [1] * 54 and data["from"][186:] == list(gens["from_bus"])
+    plain = run("n1", DATA / "case118.m", "--out", tmp_path / "p.csv", "--top", 0)
+    assert "generators:" not in plain.stdout                 # only on request
+    pd.testing.assert_frame_equal(pd.read_csv(tmp_path / "p.csv"),
+                                  table[table["element"] == "branch"].reset_index(drop=True),
+                                  check_dtype=False)
+
+
+def test_generator_outages_do_not_depend_on_the_number_of_threads(tmp_path):
+    files = []
+    for threads in (1, 3):
+        d = tmp_path / str(threads)
+        d.mkdir()
+        assert run("n1", DATA / "case300.m", "--generators", "--threads", threads, "--voltages", d,
+                   "--top", 0).returncode == 0
+        files.append((d / "case300_gen.1.vm.f64").read_bytes())
+    assert files[0] == files[1]
+
+
+def test_the_python_wrapper_with_generators():
+    sys.path.insert(0, str(ROOT))
+    import kron
+    os.environ["KRON_BIN"] = str(KRON)
+    table, vm = kron.n1(DATA / "case118.m", voltages=True, generators=True)
+    assert len(table) == 240 and vm.shape == (240, 118)
+    ref = v.stored("case118_gen")[2][1:]                     # MATPOWER, generator outages
+    assert np.abs(vm[186:] - ref).max() < 1e-8
