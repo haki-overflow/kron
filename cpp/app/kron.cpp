@@ -6,11 +6,18 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>
+#endif
 
 #include "kron/engine.hpp"
 #include "report_template.hpp"
@@ -22,6 +29,9 @@ namespace {
 const char* kUsage =
     "kron " KRON_VERSION ": exact AC N-1 contingency analysis on a MATPOWER case\n"
     "\n"
+    "  kron CASE.m                the quick way (on Windows: drop the file on kron.exe): runs the\n"
+    "                             N-1, writes CASE.n1.html and CASE.n1.csv beside the case and\n"
+    "                             opens the report in the browser (--no-open: do not open it)\n"
     "  kron n1 CASE.m [options]   take every line and transformer out in turn and solve the\n"
     "                             AC load flow again for each\n"
     "      --threads N            threads to use (default: all cores)\n"
@@ -30,6 +40,7 @@ const char* kUsage =
     "      --out FILE.csv         one row per outage\n"
     "      --report FILE.html     a page to open in a browser: what happens for every outage,\n"
     "                             the worst ones, a table to search and sort\n"
+    "      --open                 open that page in the browser when it is written\n"
     "      --voltages DIR         |V| of every bus for every outage, as raw float64, with the\n"
     "                             base case first (the layout tools/validate_n1.py reads)\n"
     "      --base-steps N         steps taken with the base-case factors before new ones are\n"
@@ -48,14 +59,72 @@ struct Args {
   std::string cmd, file, out, voltages, report;
   Options opt;
   int top = 10;
+  bool open = false;       // open the report in the browser
+  bool quick = false;      // kron CASE.m: report and results beside the case
 };
+
+// True when this program owns its console window (Windows: it was started by a double click
+// or by dropping a file on it). That window closes when the program ends, so the user must
+// be given time to read it.
+bool own_console() {
+#ifdef _WIN32
+  DWORD ids[2];
+  return GetConsoleProcessList(ids, 2) == 1;
+#else
+  return false;
+#endif
+}
+
+void wait_if_own_console() {
+  if (!own_console()) return;
+  std::printf("\nPress Enter to close this window.");
+  std::fflush(stdout);
+  std::getchar();
+}
+
+bool open_in_browser(const std::string& path) {
+#ifdef _WIN32
+  return reinterpret_cast<INT_PTR>(ShellExecuteA(nullptr, "open", path.c_str(), nullptr, nullptr,
+                                                 SW_SHOWNORMAL)) > 32;
+#else
+  std::string quoted = "'";
+  for (char ch : path) quoted += ch == '\'' ? std::string("'\\''") : std::string(1, ch);
+  quoted += "'";
+#ifdef __APPLE__
+  const std::string cmd = "open " + quoted;
+#else
+  const std::string cmd = "xdg-open " + quoted + " >/dev/null 2>&1";
+#endif
+  return std::system(cmd.c_str()) == 0;
+#endif
+}
+
+bool is_command(const std::string& s) {
+  for (const char* c : {"n1", "pf", "dump", "version", "--version", "help", "--help", "-h"})
+    if (s == c) return true;
+  return false;
+}
+
+// Can a file be written at this path? (Tried by opening it; an empty file may be left.)
+bool writable(const std::string& path) {
+  std::FILE* f = std::fopen(path.c_str(), "w");
+  if (f) std::fclose(f);
+  return f != nullptr;
+}
 
 Args parse(int argc, char** argv) {
   Args a;
   a.opt.threads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
   if (argc < 2) throw UsageError("");
   a.cmd = argv[1];
-  for (int i = 2; i < argc; ++i) {
+  int first = 2;
+  if (!is_command(a.cmd)) {                  // kron CASE.m: the quick way
+    if (a.cmd.empty() || a.cmd[0] == '-') throw UsageError("Unknown command '" + a.cmd + "'.");
+    a.cmd = "n1";
+    a.quick = a.open = true;
+    first = 1;
+  }
+  for (int i = first; i < argc; ++i) {
     std::string s = argv[i];
     auto value = [&]() -> std::string {
       if (i + 1 >= argc) throw UsageError("Option " + s + " needs a value.");
@@ -77,6 +146,8 @@ Args parse(int argc, char** argv) {
     else if (s == "--out") a.out = value();
     else if (s == "--voltages") a.voltages = value();
     else if (s == "--report") a.report = value();
+    else if (s == "--open") a.open = true;
+    else if (s == "--no-open") a.open = false;
     else if (!s.empty() && s[0] == '-') throw UsageError("Unknown option " + s + ".");
     else if (a.file.empty()) a.file = s;
     else throw UsageError("Only one case file can be given.");
@@ -125,7 +196,7 @@ int cmd_pf(const Case& c, const Args& a) {
 }
 
 void write_csv(const std::string& path, const Case& c, const N1Result& r) {
-  std::FILE* f = std::fopen(path.c_str(), "w");
+  std::FILE* f = std::fopen(path.c_str(), "wb");   // "b": the same bytes on every system
   if (!f) throw std::runtime_error("Cannot write " + path + ".");
   std::fprintf(f, "branch_row,from_bus,to_bus,status,violations,min_v_pu,min_v_bus,loss_mw,"
                   "overloads,lost_load_mw,buses_cut_off,newton_steps,factorizations,new_violations,"
@@ -187,7 +258,7 @@ void write_report(const std::string& path, const Case& c, const Engine& eng, con
   column("lost", [&](const Outage& o) { return o.lost_load_mw; }, "%.2f"); j += ',';
   column("cut", [&](const Outage& o) { return o.n_cut; }, "%d");
   j += "}";
-  std::FILE* f = std::fopen(path.c_str(), "w");
+  std::FILE* f = std::fopen(path.c_str(), "wb");   // "b": the same bytes on every system
   if (!f) throw std::runtime_error("Cannot write " + path + ".");
   std::fwrite(page.data(), 1, at, f);
   std::fwrite(j.data(), 1, j.size(), f);
@@ -197,7 +268,7 @@ void write_report(const std::string& path, const Case& c, const Engine& eng, con
 
 void write_voltages(const std::string& dir, const Case& c, const Engine& eng, const N1Result& r) {
   std::string stem = dir + "/" + c.name + ".1";
-  std::FILE* m = std::fopen((stem + ".meta.csv").c_str(), "w");
+  std::FILE* m = std::fopen((stem + ".meta.csv").c_str(), "wb");
   std::FILE* v = std::fopen((stem + ".vm.f64").c_str(), "wb");
   if (!m || !v) throw std::runtime_error("Cannot write to " + dir + " (does the folder exist?).");
   std::fprintf(m, "k,success,iterations,cut\n0,1,%d,0\n", eng.base().iterations);
@@ -282,13 +353,18 @@ int cmd_n1(const Case& c, Args a) {
               total ? double(steps) / total : 0.0, total ? double(facts) / total : 0.0, flat);
   if (!a.out.empty()) write_csv(a.out, c, r), std::printf("results: %s\n", a.out.c_str());
   if (!a.voltages.empty()) write_voltages(a.voltages, c, eng, r);
-  if (!a.report.empty()) write_report(a.report, c, eng, r, a), std::printf("report:  %s\n", a.report.c_str());
+  if (!a.report.empty()) {
+    write_report(a.report, c, eng, r, a);
+    std::printf("report:  %s\n", a.report.c_str());
+    if (a.open && !open_in_browser(a.report))
+      std::printf("(could not open the browser: open that file yourself)\n");
+  }
   return 0;
 }
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int run(int argc, char** argv) {
   try {
     Args a = parse(argc, argv);
     if (a.cmd == "version" || a.cmd == "--version") {
@@ -299,10 +375,15 @@ int main(int argc, char** argv) {
       std::fputs(kUsage, stdout);
       return 0;
     }
-    if (a.cmd != "n1" && a.cmd != "pf" && a.cmd != "dump")
-      throw UsageError("Unknown command '" + a.cmd + "'.");
     if (a.file.empty()) throw UsageError("Give a MATPOWER case file.");
     Case c = read_matpower_file(a.file);
+    if (a.quick) {                           // results beside the case; in the temporary folder
+      namespace fs = std::filesystem;        // if that place cannot be written to
+      fs::path stem = fs::path(a.file).replace_extension();
+      if (!writable(stem.string() + ".n1.html")) stem = fs::temp_directory_path() / stem.filename();
+      if (a.report.empty()) a.report = stem.string() + ".n1.html";
+      if (a.out.empty()) a.out = stem.string() + ".n1.csv";
+    }
     if (a.cmd == "dump") return cmd_dump(c);
     if (a.cmd == "pf") return cmd_pf(c, a);
     return cmd_n1(c, a);
@@ -314,4 +395,10 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "kron: %s\n", e.what());
     return 2;
   }
+}
+
+int main(int argc, char** argv) {
+  int code = run(argc, argv);
+  wait_if_own_console();
+  return code;
 }

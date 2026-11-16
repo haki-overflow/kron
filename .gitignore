@@ -3,5 +3,7 @@ __pycache__/
 *.pyc
 .env
 build/
+build-windows/
+dist/
 .pytest_cache/
 cases/

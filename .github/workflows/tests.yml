@@ -33,3 +33,47 @@ jobs:
         run: python -m pytest -q -rs
         env:
           KRON_BIN: build/kron
+
+  windows-build:
+    name: build kron.exe (cross-compiled on Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: DrTimothyAldenDavis/SuiteSparse
+          ref: v7.8.3
+          path: suitesparse
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq mingw-w64 zip
+      - run: tools/build_windows.sh suitesparse
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kron-windows-x64
+          path: dist/kron-windows-x64
+
+  windows-test:
+    name: run kron.exe on Windows against MATPOWER's stored answers
+    needs: windows-build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: kron-windows-x64
+          path: dist/kron-windows-x64
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: the program's tests, on kron.exe
+        run: python -m pytest -q -rs tests/test_cpp.py
+        env:
+          KRON_BIN: dist/kron-windows-x64/kron.exe
+      - name: the quick way, as when a case is dropped on kron.exe
+        shell: pwsh
+        run: |
+          dist/kron-windows-x64/kron.exe dist/kron-windows-x64/example-case118.m --no-open
+          if (-not (Test-Path dist/kron-windows-x64/example-case118.n1.html)) { exit 1 }
+          if (-not (Test-Path dist/kron-windows-x64/example-case118.n1.csv)) { exit 1 }
+

@@ -1,0 +1,26 @@
+name: release
+
+# A tag such as v0.1.0 (pushed, or made with "Draft a new release" on GitHub) builds kron.exe
+# and attaches the Windows download to the release of that tag.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: DrTimothyAldenDavis/SuiteSparse
+          ref: v7.8.3
+          path: suitesparse
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq mingw-w64 zip
+      - run: tools/build_windows.sh suitesparse
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/kron-windows-x64.zip

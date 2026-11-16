@@ -198,3 +198,15 @@ def test_the_report_page_carries_the_results(tmp_path):
     assert np.array_equal(np.array(data["new_viol"])[solved], table["new_violations"].to_numpy(float)[solved])
     assert np.allclose(np.array(data["lost"])[solved], table["lost_load_mw"].to_numpy(float)[solved], atol=0.01)
     assert data["row"] == list(table["branch_row"])
+
+
+def test_the_quick_way_writes_the_report_and_the_results_beside_the_case(tmp_path):
+    case = tmp_path / "mygrid.m"
+    case.write_text((DATA / "case30.m").read_text())
+    out = run(case, "--no-open")
+    assert out.returncode == 0, out.stderr
+    assert (tmp_path / "mygrid.n1.html").read_text().startswith("<!doctype html>")
+    assert len(pd.read_csv(tmp_path / "mygrid.n1.csv")) == 41
+    out = run(tmp_path / "missing.m", "--no-open")           # nothing is left behind
+    assert out.returncode == 2 and "Cannot open" in out.stderr
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["mygrid.m", "mygrid.n1.csv", "mygrid.n1.html"]
