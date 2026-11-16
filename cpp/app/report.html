@@ -134,6 +134,9 @@ const O = Array.from({ length: N }, (_, i) => ({
   i, row: D.row[i], from: D.from[i], to: D.to[i], st: D.status[i], viol: D.viol[i], nviol: D.new_viol[i],
   over: D.over[i], nover: D.new_over[i], minv: D.min_v[i], minbus: D.min_v_bus[i], loss: D.loss[i],
   lost: D.lost[i], cut: D.cut[i], name: D.from[i] + "-" + D.to[i] }));
+// parallel branches between the same two buses: "12-15", "12-15 (2)", as in the terminal
+const seen = {};
+O.forEach(o => { const n = seen[o.name] = (seen[o.name] || 0) + 1; if (n > 1) o.name += " (" + n + ")"; });
 const NOSOL = 2, SPLIT = 1;
 const KINDS = {   // outcome of an outage: one status colour, one mark, one name
   fine:  { name: "No new problem", mark: "✓", color: "var(--good)" },

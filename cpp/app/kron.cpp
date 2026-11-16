@@ -82,7 +82,10 @@ void wait_if_own_console() {
   std::getchar();
 }
 
-bool open_in_browser(const std::string& path) {
+bool open_in_browser(const std::string& given) {
+  std::error_code ec;                        // the full path: "report.html" alone could be taken
+  std::string path = std::filesystem::absolute(given, ec).string();   // for an option or a web address
+  if (ec) path = given;
 #ifdef _WIN32
   return reinterpret_cast<INT_PTR>(ShellExecuteA(nullptr, "open", path.c_str(), nullptr, nullptr,
                                                  SW_SHOWNORMAL)) > 32;
@@ -105,11 +108,16 @@ bool is_command(const std::string& s) {
   return false;
 }
 
-// Can a file be written at this path? (Tried by opening it; an empty file may be left.)
+// Can a new file be written at this path? Tried by making it; nothing is left behind, and a
+// file that is already there is not touched.
 bool writable(const std::string& path) {
-  std::FILE* f = std::fopen(path.c_str(), "w");
-  if (f) std::fclose(f);
-  return f != nullptr;
+  std::error_code ec;
+  const bool existed = std::filesystem::exists(path, ec);
+  std::FILE* f = std::fopen(path.c_str(), "ab");
+  if (!f) return false;
+  std::fclose(f);
+  if (!existed) std::filesystem::remove(path, ec);
+  return true;
 }
 
 Args parse(int argc, char** argv) {
@@ -154,11 +162,17 @@ Args parse(int argc, char** argv) {
   }
   if (a.opt.threads < 1) throw UsageError("--threads must be at least 1.");
   if (!(a.opt.tol > 0)) throw UsageError("--tol must be greater than 0.");
+  if (!(a.opt.vmin < a.opt.vmax)) throw UsageError("--vmin must be below --vmax.");
   return a;
 }
 
+// "12-15"; a second branch in service between the same two buses is "12-15 (2)".
 std::string branch_name(const Case& c, int k) {
-  return std::to_string(c.num[c.from[k]]) + "-" + std::to_string(c.num[c.to[k]]);
+  int nth = 1;
+  for (int j = 0; j < k; ++j)
+    if (c.on[j] && c.from[j] == c.from[k] && c.to[j] == c.to[k]) ++nth;
+  std::string name = std::to_string(c.num[c.from[k]]) + "-" + std::to_string(c.num[c.to[k]]);
+  return nth > 1 ? name + " (" + std::to_string(nth) + ")" : name;
 }
 
 void print_notes(const Case& c) {
@@ -228,8 +242,8 @@ void write_report(const std::string& path, const Case& c, const Engine& eng, con
   std::string j;
   char buf[256];
   auto add = [&](const char* fmt, auto... v) { std::snprintf(buf, sizeof buf, fmt, v...); j += buf; };
-  add("{\"case\":\"%s\",\"version\":\"%s\",\"buses\":%d,\"threads\":%d,\"seconds\":%.4g,", name.c_str(),
-      KRON_VERSION, c.n_bus, std::max(1, a.opt.threads), r.run_seconds);
+  j += "{\"case\":\"" + name + "\",\"version\":\"" KRON_VERSION "\",";   // not through buf: any length
+  add("\"buses\":%d,\"threads\":%d,\"seconds\":%.4g,", c.n_bus, r.threads, r.run_seconds);
   add("\"tol\":%g,\"vmin\":%g,\"vmax\":%g,", a.opt.tol, a.opt.vmin, a.opt.vmax);
   add("\"base\":{\"min_v\":%.6f,\"min_v_bus\":%d,\"violations\":%d,\"overloads\":%d,\"loss_mw\":%.4f},",
       b.min_v, c.num[b.min_v_bus], b.violations, b.overloads, b.loss_mw);
@@ -347,7 +361,7 @@ int cmd_n1(const Case& c, Args a) {
     }
   }
   std::printf("\ntime: base case and set-up %.3f s, N-1 %.3f s on %d thread(s), %.4f ms per outage\n",
-              t_base + r.setup_seconds, r.run_seconds, std::max(1, a.opt.threads),
+              t_base + r.setup_seconds, r.run_seconds, r.threads,
               total ? r.run_seconds / total * 1e3 : 0.0);
   std::printf("work: %.2f Newton steps and %.3f new factorisations per outage, %d from a flat start\n",
               total ? double(steps) / total : 0.0, total ? double(facts) / total : 0.0, flat);

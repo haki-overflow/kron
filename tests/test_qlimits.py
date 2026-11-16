@@ -1,4 +1,4 @@
-"""Generator Q limits (qlimits.py) around the unchanged solver."""
+"""Generator Q limits (solver.solve_with_qlimits) around the unchanged solver."""
 import numpy as np
 import pytest
 

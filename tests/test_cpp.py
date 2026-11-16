@@ -210,3 +210,34 @@ def test_the_quick_way_writes_the_report_and_the_results_beside_the_case(tmp_pat
     out = run(tmp_path / "missing.m", "--no-open")           # nothing is left behind
     assert out.returncode == 2 and "Cannot open" in out.stderr
     assert sorted(p.name for p in tmp_path.iterdir()) == ["mygrid.m", "mygrid.n1.csv", "mygrid.n1.html"]
+
+
+def test_bus_numbers_that_are_not_whole_numbers_are_refused(tmp_path):
+    text = (DATA / "case9.m").read_text()
+    for name, bad in (("nan", "NaN"), ("half", "1.5"), ("huge", "99999999999")):
+        f = tmp_path / f"{name}.m"
+        f.write_text(text.replace("mpc.bus = [\n\t1\t3", f"mpc.bus = [\n\t{bad}\t3", 1))
+        out = run("n1", f)
+        assert out.returncode == 2 and "not a whole number below 2,147,483,648" in out.stderr, name
+
+
+def test_a_long_case_name_and_wrong_limits(tmp_path):
+    import json
+    import re
+    long = tmp_path / "long.m"
+    long.write_text((DATA / "case9.m").read_text().replace("function mpc = case9", "function mpc = " + "x" * 400, 1))
+    assert run("n1", long, "--report", tmp_path / "r.html", "--top", 0).returncode == 0
+    data = json.loads(re.search(r"const D = (\{.*?\});\n", (tmp_path / "r.html").read_text(), re.S).group(1))
+    assert data["case"] == "x" * 400
+    out = run("n1", DATA / "case9.m", "--vmin", 1.2, "--vmax", 0.9)
+    assert out.returncode == 2 and "--vmin must be below --vmax" in out.stderr
+    out = run("n1", DATA / "case9.m", "--threads", 100000, "--top", 0)
+    assert out.returncode == 0 and "on 100000 thread" not in out.stdout
+
+
+def test_a_quick_run_that_fails_leaves_no_empty_report(tmp_path):
+    case = tmp_path / "heavy.m"
+    case.write_text((DATA / "case9.m").read_text().replace("\t90\t30\t", "\t90000\t30000\t", 1))
+    out = run(case, "--no-open")
+    assert out.returncode == 2 and "base case has no load-flow solution" in out.stderr
+    assert [p.name for p in tmp_path.iterdir()] == ["heavy.m"]

@@ -54,7 +54,7 @@ struct Work {
 };
 
 struct Engine::Impl {
-  const Case& c;
+  const Case c;                    // a copy: the caller's case may go away
   Options opt;
   Ybus Y;
   JacPattern P;
@@ -386,9 +386,10 @@ struct Engine::Impl {
   }
 };
 
-Engine::Engine(const Case& c, const Options& opt) : p_(new Impl(c, opt)) {
-  check(c);
+Engine::Engine(const Case& given, const Options& opt) : p_(new Impl(given, opt)) {
+  check(given);
   Impl& d = *p_;
+  const Case& c = d.c;
   d.opt.threads = std::max(1, d.opt.threads);
   d.opt.low_rank = std::max(0, d.opt.low_rank);
   d.opt.patience = std::max(2, d.opt.patience);
@@ -455,7 +456,9 @@ N1Result Engine::run() const {
   const size_t n = d.c.n_bus;
   res.outages.resize(total);
   if (d.opt.keep_voltages) res.vm.resize(static_cast<size_t>(total) * n);
-  const int threads = std::min(d.opt.threads, std::max(1, total));
+  // no more threads than outages, nor than four per core (more only take turns)
+  const int cores = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
+  const int threads = res.threads = std::min({d.opt.threads, std::max(1, total), 4 * cores});
   auto t0 = std::chrono::steady_clock::now();
   std::vector<std::unique_ptr<Work>> works(threads);
   for (auto& w : works) w = d.make_work(true);

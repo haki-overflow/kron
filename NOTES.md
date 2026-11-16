@@ -117,7 +117,7 @@ The owner said "complete the project properly"; both open questions were taken a
 - Benchmark: `bench/run.py --large --write` now times the C++ engine too. One core per outage:
   0.59 / 1.4 / 6.1 ms at 1,354 / 2,869 / 9,241 buses against lightsim2grid's 1.1 / 2.8 / 13.0;
   slower on case300 (0.54 against 0.38 ms). Four cores: 9,241 buses in 24.7 s.
-- Tests: 148 (pytest) plus the C++ unit tests; CI builds the C++ and runs everything on Linux
+- Tests: 151 (pytest) plus the C++ unit tests; CI builds the C++ and runs everything on Linux
   and macOS, and runs the program's tests on Windows.
 - docs/DESIGN.md section 13 records the gates, what was added to the design and the weak
   points. docs/STUDY_GUIDE.md is the owner's guide with interview questions. `kron.py` is the
@@ -168,6 +168,23 @@ report page as its UI):
 - Not checked by anyone yet: dropping a file on kron.exe on a real Windows desktop (the browser
   opening, the wait for Enter). Ask the owner to try it.
 - Result files are written in binary mode so they are byte-identical on every system.
+
+Audit, 2026-11-16 (the owner asked for a whole-codebase audit on the last day of their plan):
+- Clean: address, undefined-behaviour and thread sanitizers on the unit tests, on full N-1
+  runs and on 23 broken or unusual case files; -Wall -Wextra -Wpedantic -Wshadow -Wconversion
+  (only int-as-index sign conversions, left alone); pyflakes on the Python.
+- Fixed: a bus number that is NaN, fractional or above 2^31 was accepted or misreported (and
+  the cast was undefined behaviour); a case name longer than about 200 characters broke the
+  report's data; a quick run that failed left an empty .n1.html beside the case; --threads
+  was echoed back even when fewer were used (now at most four per core); --vmin above --vmax
+  was accepted; the engine kept a reference to the caller's case (now a copy); a report file
+  name without a folder was passed bare to the system's opener; parallel branches had the same
+  name in the report and the terminal (now "a-b (2)").
+- Added: `cmake --install` puts kron in bin/.
+- Tests: 151 (pytest). How to repeat the sanitizer runs: compile cpp/src/*.cpp with
+  cpp/tests/test_kron.cpp or cpp/app/kron.cpp, -O1 -g and -fsanitize=address,undefined (or
+  thread), -I cpp/include -I /usr/include/suitesparse -I build/generated, link -lklu.
+- The plan handed to the owner is docs/ROADMAP.md.
 
 What could come next (nothing is promised to the owner):
 - Generator Q limits and generator outages in the C++ engine, validated against MATPOWER with

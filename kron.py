@@ -4,8 +4,8 @@
     table = kron.n1("cases/case1354pegase.m")              # one row per outage (pandas)
     table, vm = kron.n1("tests/data/case118.m", voltages=True)   # and |V| per outage and bus
 
-The program is looked for in build/kron beside this file, then in the environment variable
-KRON_BIN, then on the PATH. Build it first: cmake -S . -B build && cmake --build build -j
+The program is looked for in the environment variable KRON_BIN, then in build/kron beside this
+file, then on the PATH. Build it first: cmake -S . -B build && cmake --build build -j
 """
 import os
 import shutil

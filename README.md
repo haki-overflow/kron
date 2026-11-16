@@ -91,7 +91,7 @@ Check it yourself:
 
 ```
 ctest --test-dir build                                    # C++ unit tests
-pip install -r requirements.txt && python -m pytest -q    # 148 tests: the program against
+pip install -r requirements.txt && python -m pytest -q    # 151 tests: the program against
                                                           # MATPOWER's stored answers
 pip install -r bench/requirements.txt && python bench/run.py     # the benchmark, about a minute
 ```
@@ -136,7 +136,7 @@ solver.py, n1.py, studies.py, gridcore.py, formats.py, model.py
                 the Python reference engine the C++ one was checked against
 tools/          MATPOWER on every outage (Octave), the comparison, the case downloader
 bench/          the benchmark against pandapower and lightsim2grid
-tests/          148 tests; MATPOWER's answers for the cases up to 300 buses
+tests/          151 tests; MATPOWER's answers for the cases up to 300 buses
 docs/           validation, benchmark, design, study guide
 ```
 

@@ -69,6 +69,15 @@ double col(const std::vector<double>& r, size_t j, double missing) {
   return j < r.size() ? r[j] : missing;
 }
 
+// A bus number as it stands in a file: a whole number that fits an int. Anything else (a
+// fraction, NaN, 1e12) is named, not rounded.
+long long bus_number(double x, const std::string& where) {
+  if (!(std::isfinite(x) && x == std::floor(x) && std::fabs(x) < 2147483648.0))
+    throw std::runtime_error("A bus number in " + where + " is not a whole number below "
+                             "2,147,483,648.");
+  return static_cast<long long>(x);
+}
+
 }  // namespace
 
 Case read_matpower(const std::string& raw, const std::string& fallback_name) {
@@ -106,15 +115,19 @@ Case read_matpower(const std::string& raw, const std::string& fallback_name) {
   std::vector<int> ftype;
   int isolated = 0;
   for (const auto& r : bus) {
+    const long long number = bus_number(r[0], "mpc.bus");
+    if (!(r[1] == 1 || r[1] == 2 || r[1] == 3 || r[1] == 4))
+      throw std::runtime_error("Bus " + std::to_string(number) + " has a type that is not 1 (PQ), "
+                               "2 (PV), 3 (reference) or 4 (isolated).");
     int typ = static_cast<int>(r[1]);
     if (typ == 4) { ++isolated; continue; }
     for (int j : {2, 3, 4, 5, 7, 8})
       if (!std::isfinite(r[j]))
-        throw std::runtime_error("Bus " + std::to_string(static_cast<long long>(r[0])) +
+        throw std::runtime_error("Bus " + std::to_string(number) +
                                  " has a value that is not a finite number (column " +
                                  std::to_string(j + 1) + " of mpc.bus).");
-    if (!at.emplace(static_cast<long long>(r[0]), static_cast<int>(c.num.size())).second)
-      throw std::runtime_error("Bus number " + std::to_string(static_cast<long long>(r[0])) +
+    if (!at.emplace(number, static_cast<int>(c.num.size())).second)
+      throw std::runtime_error("Bus number " + std::to_string(number) +
                                " appears more than once in mpc.bus.");
     c.num.push_back(static_cast<int>(r[0]));
     ftype.push_back(typ);
@@ -134,7 +147,7 @@ Case read_matpower(const std::string& raw, const std::string& fallback_name) {
   std::vector<char> held(c.n_bus, 0), holds(c.n_bus, 0);
   for (const auto& g : gen) {
     if (g.size() < 6) throw std::runtime_error("A row of mpc.gen has fewer than 6 columns.");
-    auto it = at.find(static_cast<long long>(g[0]));
+    auto it = at.find(bus_number(g[0], "mpc.gen"));
     if (it == at.end()) continue;
     int i = it->second;
     if (!(col(g, 7, 1.0) > 0)) continue;              // out of service
@@ -163,7 +176,7 @@ Case read_matpower(const std::string& raw, const std::string& fallback_name) {
   for (const auto& r : br) {
     ++row;
     if (r.size() < 5) throw std::runtime_error("A row of mpc.branch has fewer than 5 columns.");
-    auto a = at.find(static_cast<long long>(r[0])), z = at.find(static_cast<long long>(r[1]));
+    auto a = at.find(bus_number(r[0], "mpc.branch")), z = at.find(bus_number(r[1], "mpc.branch"));
     if (a == at.end() || z == at.end()) { ++dropped; continue; }
     double ratio = col(r, 8, 0.0);
     for (double v : {r[2], r[3], r[4], col(r, 5, 0.0), ratio, col(r, 9, 0.0)})

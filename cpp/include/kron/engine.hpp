@@ -62,11 +62,13 @@ struct N1Result {
   std::vector<double> vm;            // with keep_voltages: outages.size() x n_bus, NaN where a
                                      // bus is cut off or the outage has no solution
   double setup_seconds = 0.0, run_seconds = 0.0;
+  int threads = 1;                   // threads that did the work
 };
 
 class Engine {
  public:
   // Checks the case, builds the matrices and solves the base case (from a flat start).
+  // The engine keeps its own copy of the case.
   // Throws std::runtime_error, in plain words, when the case cannot be solved as given.
   Engine(const Case& c, const Options& opt);
   ~Engine();

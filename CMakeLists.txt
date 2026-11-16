@@ -75,6 +75,8 @@ if(KRON_STATIC)
   target_link_options(kron PRIVATE -static)
 endif()
 
+install(TARGETS kron RUNTIME DESTINATION bin)
+
 enable_testing()
 add_executable(kron_tests cpp/tests/test_kron.cpp)
 target_link_libraries(kron_tests PRIVATE kronlib)

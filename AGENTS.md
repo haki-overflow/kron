@@ -1,6 +1,7 @@
 # Kron: an exact, validated, fast N-1 contingency engine
 
 Read NOTES.md first when picking up the work: where things stand and what is next.
+docs/ROADMAP.md lists what is left, as tasks with a gate each.
 
 ## Where the project stands (2026-11-11)
 The owner is an electrical engineering student who does not code; the project is AI-built and

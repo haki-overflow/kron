@@ -1,7 +1,6 @@
 """gridcore: one line out, and the problems prep_case names in the data."""
 
 import pandas as pd
-import pytest
 
 import gridcore
 from gridcore import CASES
